@@ -248,6 +248,10 @@ def walk(root, origin, *, interactive=True, query=None, max_depth=40, max_nodes=
             ss, st = _states(a, A, role)
             if depth > 0 and not ss.contains(S.SHOWING) and not ss.contains(S.VISIBLE):
                 return
+            # 19.12: фоновые вкладки Gecko (Zen/Firefox) — рамка и документ VISIBLE, но без SHOWING; у активной — оба.
+            # Без этого поиск находил кнопки скрытых вкладок, а observe выгружал их содержимое
+            if depth > 0 and role in ("internal frame", "document web") and not ss.contains(S.SHOWING):
+                return
             comp = a.get_component_iface()
             ext = comp.get_extents(A.CoordType.WINDOW) if comp else None
             x, y, w, h = (ext.x, ext.y, ext.width, ext.height) if ext else (0, 0, 0, 0)
