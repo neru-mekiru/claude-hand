@@ -1,10 +1,10 @@
 [Unit]
-Description=Claude Hand — события доступности (AT-SPI) для живого дерева окон
+Description=Claude Hand: accessibility (AT-SPI) events for the live window tree
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
-# доступность держится включённой постоянно: Electron/Chromium при выключении роняют дерево до перезапуска (19.12)
+# Accessibility stays on permanently: if it is turned off, Electron/Chromium drop their tree until restarted
 ExecStartPre=-/usr/bin/gsettings set org.gnome.desktop.interface toolkit-accessibility true
 ExecStartPre=-/usr/bin/busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
 ExecStart=/usr/bin/python3 %h/Projects/akari/hand/events.py

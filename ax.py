@@ -1,15 +1,16 @@
-"""Дерево доступности (AT-SPI) окон для hand: найти кнопку или поле по имени и нажать его без снимка экрана.
+"""Accessibility (AT-SPI) trees of windows for hand: find a button or field by name and press it without a screenshot.
 
-Как флаг «read app controls (accessibility)» у Computer Use в Claude Desktop: элементы читаются через службу
-доступности рабочего стола, действие выполняется через неё же (Action / EditableText). Если у элемента нет
-своего действия — mcp_hand кликает по центру его прямоугольника вторым курсором.
+Like the "read app controls (accessibility)" option of Computer Use in Claude Desktop: elements are read through
+the desktop accessibility service, and actions go through it too (Action / EditableText). If an element has no
+action of its own, mcp_hand clicks the centre of its rectangle with the second cursor.
 
-Координаты. На Wayland «экранные» координаты AT-SPI врут (Qt отдаёт смещение монитора вместо позиции окна, GTK4 —
-нули), поэтому берутся координаты относительно окна (CoordType.WINDOW) плюс позиция окна из Hyprland.
+Coordinates. On Wayland the "screen" coordinates from AT-SPI are wrong (Qt reports the monitor offset instead of
+the window position, GTK4 reports zeros), so we take window-relative coordinates (CoordType.WINDOW) and add the
+window position from Hyprland.
 
-Служба доступности включается только на время работы: если до первого вызова она была выключена — включаем
-(gsettings toolkit-accessibility + org.a11y.Status.IsEnabled) и возвращаем как было после простоя и при выходе.
-Работает с GTK, Qt, Gecko (Firefox/Zen), LibreOffice. Electron/Chromium дерево обычно не отдают.
+If accessibility is off on the first call, it is switched on (gsettings toolkit-accessibility +
+org.a11y.Status.IsEnabled). It is left on by default; see restore().
+Works with GTK, Qt, Gecko (Firefox/Zen), LibreOffice, and Electron/Chromium.
 """
 import atexit
 import os
@@ -26,16 +27,16 @@ def _atspi():
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
-        Atspi.set_timeout(1500, 4000)      # зависшее приложение не должно вешать весь MCP
-        warnings.filterwarnings("ignore", category=DeprecationWarning, module="gi")   # get_action_name и т.п.
+        Atspi.set_timeout(1500, 4000)      # a hung application must not hang the whole MCP server
+        warnings.filterwarnings("ignore", category=DeprecationWarning, module="gi")   # get_action_name etc.
         _GI["A"] = Atspi
     return _GI["A"]
 
 
-# ---------------- включение службы на время работы ----------------
+# ---------------- turning the accessibility service on ----------------
 GS = ["org.gnome.desktop.interface", "toolkit-accessibility"]
 BUS = ["org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled"]
-IDLE_RESTORE = 600                          # через сколько секунд простоя вернуть как было
+IDLE_RESTORE = 600                          # seconds of idle time before restoring the previous state
 _ON = {"saved": None, "timer": None, "lock": threading.Lock()}
 
 
@@ -51,8 +52,8 @@ def _set_state(gs, bus):
 
 
 def restore():
-    """С 19.12 доступность держится включённой (служба claude-hand-events): выключение роняет дерево Electron/Chromium
-    (Claude Desktop, Antigravity) до перезапуска приложения. Старое поведение — HAND_A11Y_RESTORE=1."""
+    """Accessibility is kept on (see the claude-hand-events service): turning it off drops the Electron/Chromium tree
+    (Claude Desktop, Antigravity) until the application restarts. HAND_A11Y_RESTORE=1 restores the old behaviour."""
     if os.environ.get("HAND_A11Y_RESTORE") != "1":
         return
     with _ON["lock"]:
@@ -68,8 +69,8 @@ atexit.register(restore)
 
 
 def ensure_on():
-    """Включить доступность, если выключена. Возвращает True, если включили только что (приложениям нужна
-    пара мгновений, чтобы выложить дерево; Firefox/Electron, запущенные без неё, — только после перезапуска)."""
+    """Turn accessibility on if it is off. Returns True if it was just turned on (applications need a moment to
+    publish their tree; Firefox/Electron started without it only do so after a restart)."""
     with _ON["lock"]:
         just = False
         if _ON["saved"] is None:
@@ -78,7 +79,7 @@ def ensure_on():
                 _ON["saved"] = st
                 _set_state(True, True)
                 just = True
-        if _ON["saved"] is not None:        # включали мы — отложить возврат
+        if _ON["saved"] is not None:        # we turned it on: postpone the restore
             if _ON["timer"]:
                 _ON["timer"].cancel()
             t = threading.Timer(IDLE_RESTORE, restore)
@@ -90,13 +91,13 @@ def ensure_on():
     return just
 
 
-# ---------------- окно Hyprland -> корень дерева ----------------
+# ---------------- Hyprland window -> tree root ----------------
 def _norm(s):
     return "".join(ch for ch in (s or "") if ch.isprintable() and ch not in "‎‏⁦⁧⁨⁩").strip()
 
 
 def find_root(client):
-    """Верхний элемент AT-SPI для окна Hyprland: приложение по pid, окно — по заголовку, иначе по размеру."""
+    """Top AT-SPI element for a Hyprland window: application by pid, window by title, otherwise by size."""
     A = _atspi()
     desk = A.get_desktop(0)
     tops = []
@@ -143,7 +144,7 @@ def find_root(client):
     return best, toolkit
 
 
-# ---------------- обход ----------------
+# ---------------- walking the tree ----------------
 INTERACTIVE = {
     "push button", "toggle button", "check box", "radio button", "menu item", "check menu item", "radio menu item",
     "link", "entry", "password text", "combo box", "page tab", "slider", "spin button", "tree item", "list item",
@@ -180,8 +181,8 @@ def _states(a, A, role):
 
 
 def _text_of(a, limit=120):
-    # get_text_iface() в PyGObject возвращает тот же Accessible, и t.get_text() попадает в устаревший
-    # Accessible.get_text — поэтому функции интерфейса вызываются явно
+    # In PyGObject get_text_iface() returns the same Accessible, and t.get_text() hits the deprecated
+    # Accessible.get_text, so the interface functions are called explicitly
     try:
         A = _atspi()
         if a.get_text_iface():
@@ -206,9 +207,9 @@ def _actions(a):
 
 
 def _doc_scale(pext, ext):
-    """Chromium/Electron на мониторе с дробным масштабом отдаёт веб-содержимое в физических пикселях, а рамку окна —
-    в логических: документ выходит в scale раз меньше родителя (у Acer 0.833: 1869×1029 в окне 2242×1234). Масштаб —
-    по отношению размеров, если он одинаков по обеим осям (10.12)."""
+    """On a monitor with fractional scaling Chromium/Electron reports web content in physical pixels but the window
+    frame in logical ones, so the document comes out `scale` times smaller than its parent (at 0.833: 1869×1029
+    inside a 2242×1234 window). The scale is the size ratio, if it is the same on both axes."""
     if not pext:
         return 1.0
     px, py, pw, ph = pext
@@ -223,8 +224,8 @@ def _doc_scale(pext, ext):
 
 def walk(root, origin, *, interactive=True, query=None, max_depth=40, max_nodes=4000, max_lines=250,
          time_limit=8.0, want_acts=True):
-    """Обход видимой части дерева. Возвращает (строки, узлы {ref_suffix: (accessible, cx, cy)}, сводка).
-    origin — экранная позиция окна (логические пиксели Hyprland); координаты в строках — экранные."""
+    """Walk the visible part of the tree. Returns (lines, nodes {ref_suffix: (accessible, cx, cy)}, stats).
+    origin is the window's screen position (Hyprland logical pixels); coordinates in lines are screen coordinates."""
     A = _atspi()
     ox, oy, OW, OH = origin
     S = A.StateType
@@ -237,10 +238,10 @@ def walk(root, origin, *, interactive=True, query=None, max_depth=40, max_nodes=
         if stats["cut"]:
             return
         if stats["visited"] >= max_nodes:
-            stats["cut"] = f"обход остановлен на {max_nodes} узлах"
+            stats["cut"] = f"walk stopped at {max_nodes} nodes"
             return
         if time.monotonic() - t0 > time_limit:
-            stats["cut"] = f"обход остановлен по времени ({time_limit:.0f} с)"
+            stats["cut"] = f"walk stopped by time limit ({time_limit:.0f} s)"
             return
         stats["visited"] += 1
         try:
@@ -248,8 +249,8 @@ def walk(root, origin, *, interactive=True, query=None, max_depth=40, max_nodes=
             ss, st = _states(a, A, role)
             if depth > 0 and not ss.contains(S.SHOWING) and not ss.contains(S.VISIBLE):
                 return
-            # 19.12: фоновые вкладки Gecko (Zen/Firefox) — рамка и документ VISIBLE, но без SHOWING; у активной — оба.
-            # Без этого поиск находил кнопки скрытых вкладок, а observe выгружал их содержимое
+            # Background tabs in Gecko (Zen/Firefox) have frame and document VISIBLE but not SHOWING; the active tab has
+            # both. Without this check, searches found buttons in hidden tabs and observe dumped their contents
             if depth > 0 and role in ("internal frame", "document web") and not ss.contains(S.SHOWING):
                 return
             comp = a.get_component_iface()
@@ -260,9 +261,9 @@ def walk(root, origin, *, interactive=True, query=None, max_depth=40, max_nodes=
             if k != 1.0:
                 x, y, w, h = x * k, y * k, w * k, h * k
             if depth > 0 and w > 0 and h > 0 and (x >= OW or y >= OH or x + w <= 0 or y + h <= 0):
-                return                                  # прокручено за край окна
-            # 19.12: свойства читаются лениво — каждое это вызов D-Bus к приложению; действия нужны только чтобы решить,
-            # интерактивен ли элемент неясной роли, значение — только у показанных строк
+                return                                  # scrolled outside the window
+            # Properties are read lazily, since each one is a D-Bus call to the application: actions only to decide
+            # whether an element of unclear role is interactive, values only for lines that are shown
             name = _norm(a.get_name())
             editable = ss.contains(S.EDITABLE) or role in ("entry", "password text")
             text = ""
@@ -300,7 +301,7 @@ def walk(root, origin, *, interactive=True, query=None, max_depth=40, max_nodes=
             acts = acts or []
             if show and w > 0 and h > 0 or (show and not interactive and not q):
                 if len(lines) >= max_lines:
-                    stats["cut"] = f"показано {max_lines} строк (max_lines)"
+                    stats["cut"] = f"showing {max_lines} lines (max_lines)"
                     return
                 if is_int:
                     stats["interactive"] += 1
@@ -322,9 +323,9 @@ def walk(root, origin, *, interactive=True, query=None, max_depth=40, max_nodes=
     return lines, nodes, stats
 
 
-# ---------------- действия ----------------
+# ---------------- actions ----------------
 def do_click_action(a):
-    """Выполнить «нажатие» средствами самого приложения. Возвращает имя действия или None."""
+    """Perform a "press" through the application itself. Returns the action name or None."""
     try:
         A = _atspi()
         if not a.get_action_iface():
@@ -342,25 +343,25 @@ def do_click_action(a):
 def do_named_action(a, name):
     A = _atspi()
     if not a.get_action_iface():
-        raise ValueError("у элемента нет действий")
+        raise ValueError("element has no actions")
     names = [A.Action.get_action_name(a, i) for i in range(A.Action.get_n_actions(a))]
     for i, n in enumerate(names):
         if n.lower() == name.lower():
             if not A.Action.do_action(a, i):
-                raise RuntimeError(f"приложение отказало в действии «{n}»")
+                raise RuntimeError(f"application refused action \"{n}\"")
             return n
-    raise ValueError(f"нет действия «{name}»; есть: {', '.join(names) or '—'}")
+    raise ValueError(f"no action \"{name}\"; available: {', '.join(names) or '—'}")
 
 
 def set_text(a, text, append=False):
-    """Записать текст в поле через EditableText. True — получилось и проверено чтением."""
+    """Write text into a field via EditableText. True: succeeded and verified by reading back."""
     try:
         e = a.get_editable_text_iface()
         if not e:
             return False
         A = _atspi()
-        if append:                          # insert_text у GTK считает длину в байтах, у Qt — в символах: проще
-            n = A.Text.get_character_count(a) if a.get_text_iface() else 0     # переписать поле целиком
+        if append:                          # GTK's insert_text counts bytes, Qt's counts characters: simpler to
+            n = A.Text.get_character_count(a) if a.get_text_iface() else 0     # rewrite the whole field
             text = (A.Text.get_text(a, 0, n) if n else "") + text
         ok = A.EditableText.set_text_contents(a, text)
         if not ok:
@@ -389,7 +390,7 @@ def alive(a):
 
 
 def fresh_rect(a, origin, k=1.0):
-    """Пересчитать прямоугольник перед кликом (окно могло прокрутиться)."""
+    """Recompute the rectangle before clicking (the window may have scrolled)."""
     A = _atspi()
     try:
         c = a.get_component_iface()
@@ -402,7 +403,7 @@ def fresh_rect(a, origin, k=1.0):
 
 
 def fresh_box(a, origin, k=1.0):
-    """Экранный прямоугольник элемента (X, Y, w, h) — для подсветки цели."""
+    """Element's screen rectangle (X, Y, w, h), used to highlight the target."""
     A = _atspi()
     try:
         e = a.get_component_iface() and A.Component.get_extents(a, A.CoordType.WINDOW)
@@ -425,7 +426,7 @@ def has_click_action(a):
 
 
 def is_secret(a):
-    """Поле пароля — набираемое не показывать даже в анимации курсора."""
+    """Password field: never show what is typed, not even in the cursor animation."""
     try:
         return a.get_role_name() == "password text"
     except Exception:

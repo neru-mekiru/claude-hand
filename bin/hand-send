@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""hand-send — то же, что инструмент hand `send`.
+"""hand-send: same as the hand `send` tool.
   hand-send WINDOW TEXT|- [--field NAME] [--no-enter] [--keep] [--wait] [--quiet S] [--timeout S]
-TEXT «-» — читать из stdin (длинные сообщения, файлы: hand-send antigravity - < msg.txt).
-Выход 0 — отправлено (и ответ, если --wait), 1 — не отправлено, 2 — отправлено, но ответа не дождался."""
+TEXT "-" reads from stdin (long messages, files: hand-send antigravity - < msg.txt).
+Exit 0: sent (and replied, with --wait); 1: not sent; 2: sent, but no reply before the timeout."""
 import os, sys, argparse, io, contextlib, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 p = argparse.ArgumentParser()
@@ -18,7 +18,7 @@ c = M._pick_client({"window": a.window}); ax.ensure_on()
 click, key, type_ = M._hand_fns(c)
 ok, msg = send.send(c, M._origin(c), text, click=click, key=key, type_=type_, query=a.field,
                     clear=not a.keep, enter=not a.no_enter)
-print(("ok — " if ok else "НЕ ОТПРАВЛЕНО: ") + msg)
+print(("ok — " if ok else "NOT SENT: ") + msg)
 if not ok:
     sys.exit(1)
 if a.wait and not a.no_enter:
@@ -26,5 +26,5 @@ if a.wait and not a.no_enter:
     addr = c["address"]
     ok2, got = watch.wait_window(lambda: M._client_by_addr(addr) or c, M._origin, until="reply", quiet=a.quiet,
                                  timeout=a.timeout, on_start=lambda cc: M.ghost("read", rect=M._origin(cc)))
-    print("--- ответ" + ("" if ok2 else " (не дождался)") + ":\n" + got)
+    print("--- reply" + ("" if ok2 else " (timed out)") + ":\n" + got)
     sys.exit(0 if ok2 else 2)

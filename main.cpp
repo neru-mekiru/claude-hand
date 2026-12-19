@@ -1,21 +1,21 @@
-// akari-hand — вторая «рука» в Hyprland: клики, прокрутка и клавиши в любой точке экрана,
-// а настоящий курсор пользователя стоит на месте.
+// akari-hand: a second "hand" in Hyprland. Clicks, scrolling and keys at any point on screen,
+// while the user's real cursor stays where it is.
 //
-// Как: находим поверхность под точкой (тем же хит-тестом, что и для мыши) и шлём события АДРЕСНО —
-// в wl_pointer/wl_keyboard только клиента этой поверхности (enter → события → leave), а фокус сиденья
-// (m_state.keyboardFocus/pointerFocus) не трогаем. Окно пользователя не получает ни leave, ни enter:
-// пока рука печатает в Antigravity, пользователь печатает и кликает в своём окне (16.12).
-// Старый путь «занять фокус сиденья и вернуть» остался только на случай, когда цель — тот же клиент,
-// что сейчас у пользователя (второе окно того же Zen), и для окон XWayland.
+// How: find the surface under the point (with the same hit test the mouse uses) and send events DIRECTLY
+// to the wl_pointer/wl_keyboard of that surface's client only (enter → events → leave), without touching
+// the seat focus (m_state.keyboardFocus/pointerFocus). The user's window gets neither leave nor enter:
+// while the hand types into Antigravity, the user keeps typing and clicking in their own window.
+// The old "borrow the seat focus and give it back" path is kept only for when the target is the same client
+// the user is in right now (a second window of the same Zen), and for XWayland windows.
 //
-// hyprctl hand where X Y                 — что под точкой (для отладки)
-// hyprctl hand click X Y [left|right|middle] [N]   — клик (N=2 — двойной)
-// hyprctl hand drag X1 Y1 X2 Y2 [btn] [шаги]
-// hyprctl hand scroll X Y DX DY          — прокрутка в «щелчках» колеса (DY>0 — вниз)
-// hyprctl hand key [@X,Y|@focus|@last] COMBO  — ctrl+shift+t, Return, alt+F4 … окну последнего клика (или в точке / с фокусом)
-// hyprctl hand type [@X,Y|@focus|@last] ТЕКСТ — текст туда же; раскладки берутся из xkb (кириллица тоже), символа нет — ошибка
-// hyprctl hand forget                    — забыть окно последнего клика (дальше клавиши — окну с фокусом)
-// Координаты — логические координаты Hyprland (как у hyprctl cursorpos).
+// hyprctl hand where X Y                 — what is under the point (for debugging)
+// hyprctl hand click X Y [left|right|middle] [N]   — click (N=2 for a double click)
+// hyprctl hand drag X1 Y1 X2 Y2 [btn] [steps]
+// hyprctl hand scroll X Y DX DY          — scroll in wheel "clicks" (DY>0 is down)
+// hyprctl hand key [@X,Y|@focus|@last] COMBO  — ctrl+shift+t, Return, alt+F4 … to the window of the last click (or at a point / the focused one)
+// hyprctl hand type [@X,Y|@focus|@last] TEXT — text to the same target; layouts come from xkb (Cyrillic too), a missing character is an error
+// hyprctl hand forget                    — forget the last-click window (keys then go to the focused window)
+// Coordinates are Hyprland logical coordinates (as in hyprctl cursorpos).
 
 #define WLR_USE_UNSTABLE
 #include <hyprland/src/plugins/PluginAPI.hpp>
@@ -46,12 +46,12 @@
 
 inline HANDLE                           PHANDLE = nullptr;
 inline SP<IPC::Socket1::SCommand>       g_cmd;
-inline WP<CWLSurfaceResource>           g_lastKbTarget; // окно последнего клика — туда идут key/type
-inline std::string                      g_lastWhat;     // его описание («window kitty — заголовок»)
+inline WP<CWLSurfaceResource>           g_lastKbTarget; // window of the last click: key/type go there
+inline std::string                      g_lastWhat;     // its description ("window kitty — title")
 
 struct STarget {
-    SP<CWLSurfaceResource> surf;        // куда слать указатель
-    SP<CWLSurfaceResource> kbSurf;      // куда слать клавиатуру (корневая поверхность окна/слоя)
+    SP<CWLSurfaceResource> surf;        // where pointer events go
+    SP<CWLSurfaceResource> kbSurf;      // where keyboard events go (root surface of the window/layer)
     Vector2D               local;
     std::string            what;
 };
@@ -72,12 +72,12 @@ static STarget findTarget(const Vector2D& p) {
     STarget t;
     auto    mon = monitorAt(p);
     if (!mon) {
-        t.what = "нет монитора в этой точке";
+        t.what = "no monitor at this point";
         return t;
     }
     auto  ht = Desktop::viewState()->hitTest();
     PHLLS ls;
-    // 1) всплывающие окна слоёв, 2) overlay и top, 3) окна, 4) bottom и background — порядок как у мыши
+    // 1) layer popups, 2) overlay and top, 3) windows, 4) bottom and background: same order as the mouse
     if (auto s = ht.layerPopupSurfaceAt(p, mon, &t.local, &ls)) {
         t.surf = s;
         t.kbSurf = ls ? ls->wlSurface()->resource() : s;
@@ -95,8 +95,8 @@ static STarget findTarget(const Vector2D& p) {
     const uint16_t props = Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING;
     if (auto w = ht.windowAt(p, props)) {
         Vector2D local;
-        // у окон XWayland windowSurfaceAt падает на проверке (у мыши Hyprland для них свой путь):
-        // берём корневую поверхность окна, X-сервер сам разведёт событие по своим окнам
+        // windowSurfaceAt fails an assertion for XWayland windows (Hyprland's mouse has its own path for them):
+        // take the window's root surface and let the X server route the event to its own windows
         const bool x11 = w->backend().type() == Desktop::View::eBackendType::WINDOW_BACKEND_X11;
         SP<CWLSurfaceResource> s;
         if (x11) {
@@ -112,7 +112,7 @@ static STarget findTarget(const Vector2D& p) {
             t.what = std::format("window {} — {}", w->metadata().appID(), w->metadata().title());
             return t;
         }
-        t.what = std::format("рамка окна {}", w->metadata().appID());
+        t.what = std::format("window border {}", w->metadata().appID());
         return t;
     }
     for (int layer : {1, 0}) {
@@ -123,11 +123,11 @@ static STarget findTarget(const Vector2D& p) {
             return t;
         }
     }
-    t.what = "пусто";
+    t.what = "nothing";
     return t;
 }
 
-// ---------- адресная доставка: ресурсы wl_keyboard / wl_pointer одного клиента
+// ---------- direct delivery: wl_keyboard / wl_pointer resources of a single client
 
 static bool isXWayland(wl_client* c) {
 #ifndef NO_XWAYLAND
@@ -142,7 +142,7 @@ struct SClientInput {
     std::vector<SP<CWLPointerResource>>  ptrs;
 };
 
-// все wl_seat клиента (сам список сиденья у Hyprland закрыт) → их клавиатуры и указатели
+// all wl_seat resources of the client (Hyprland keeps the seat's own list private) → their keyboards and pointers
 static SClientInput clientInput(wl_client* client) {
     SClientInput out;
     if (!client)
@@ -167,7 +167,7 @@ static SClientInput clientInput(wl_client* client) {
     return out;
 }
 
-// цель — у другого клиента, чем фокус пользователя (и не XWayland)? тогда можно адресно
+// is the target a different client than the user's focus (and not XWayland)? then direct delivery is possible
 static bool canDirect(SP<CWLSurfaceResource> surf, SP<CWLSurfaceResource> userFocus) {
     if (!surf)
         return false;
@@ -177,10 +177,10 @@ static bool canDirect(SP<CWLSurfaceResource> surf, SP<CWLSurfaceResource> userFo
     return !userFocus || userFocus->client() != c;
 }
 
-// ---------- указатель: адресно, а если нельзя — занять фокус на время вызова и вернуть пользователю
+// ---------- pointer: direct delivery, or else borrow the focus for the call and give it back to the user
 
 struct SPointerBorrow;
-inline SPointerBorrow* g_ptr = nullptr; // текущий «заём» — через него идут motion/button/axis
+inline SPointerBorrow* g_ptr = nullptr; // current "borrow": motion/button/axis go through it
 
 struct SPointerBorrow {
     bool                                ok = false, direct = false;
@@ -213,7 +213,7 @@ struct SPointerBorrow {
             }
             return;
         }
-        // фокус указателя — снова на поверхность под мышью пользователя (окно и клавиатуру не трогает)
+        // pointer focus goes back to the surface under the user's mouse (window and keyboard untouched)
         g_pInputManager->refocusPointer();
     }
 };
@@ -269,14 +269,14 @@ static uint32_t parseButton(const std::string& s) {
     return BTN_LEFT;
 }
 
-// ---------- клавиатура
+// ---------- keyboard
 
 struct SKeyboardBorrow;
-inline SKeyboardBorrow* g_kb = nullptr; // текущий «заём» — через него идут клавиши и модификаторы
+inline SKeyboardBorrow* g_kb = nullptr; // current "borrow": keys and modifiers go through it
 
-// адресно: enter окну агента у его клиента → клавиши → leave; фокус сиденья (окно пользователя) не меняется.
-// Если цель — то же окно, что у пользователя в фокусе (@focus, диктовка), — просто клавиши через сиденье.
-// Если другое окно того же клиента или XWayland — по-старому: занять фокус сиденья и вернуть.
+// direct: enter to the agent's window on its client → keys → leave; the seat focus (the user's window) does not change.
+// If the target is the window the user has focused (@focus, dictation), just send keys through the seat.
+// If it is another window of the same client, or XWayland, use the old way: borrow the seat focus and give it back.
 struct SKeyboardBorrow {
     SP<CWLSurfaceResource>               prev;
     bool                                 ok = false, direct = false;
@@ -297,7 +297,7 @@ struct SKeyboardBorrow {
                 auto group  = kb ? kb->m_modifiersState.group : 0;
                 for (auto& k : kbs) {
                     k->sendEnter(surf, &keys);
-                    k->sendMods(0, 0, locked, group); // настоящие модификаторы пользователя агенту не нужны
+                    k->sendMods(0, 0, locked, group); // the agent does not need the user's real modifiers
                 }
                 wl_array_release(&keys);
                 return;
@@ -335,7 +335,7 @@ struct SKeyboardBorrow {
             return;
         auto kb = g_pSeatManager->m_keyboard.lock();
         if (g_pSeatManager->m_state.keyboardFocus.lock() != prev)
-            g_pSeatManager->setKeyboardFocus(prev); // при входе фокуса клиенту приходят настоящие модификаторы
+            g_pSeatManager->setKeyboardFocus(prev); // on focus enter the client receives the real modifiers
         else if (kb)
             g_pSeatManager->sendKeyboardMods(kb->m_modifiersState.depressed, kb->m_modifiersState.latched, kb->m_modifiersState.locked,
                                              kb->m_modifiersState.group);
@@ -358,7 +358,7 @@ static uint32_t modMask(xkb_keymap* km, const char* name) {
     return i == XKB_MOD_INVALID ? 0 : (1u << i);
 }
 
-// найти клавишу, раскладку и модификаторы, дающие keysym; сначала — в активной раскладке
+// find the key, layout and modifiers that produce a keysym; the active layout first
 static bool findKeysym(xkb_keysym_t sym, SKeyHit& out) {
     auto km = keymap();
     if (!km)
@@ -390,7 +390,7 @@ static bool findKeysym(xkb_keysym_t sym, SKeyHit& out) {
     return false;
 }
 
-// нажать клавишу (код evdev = xkb − 8) c модификаторами и раскладкой; моды держим только на время нажатия
+// press a key (evdev code = xkb − 8) with modifiers and layout; modifiers are held only during the press
 static void tap(uint32_t& t, const SKeyHit& k, xkb_mod_mask_t extraMods) {
     auto kb     = g_pSeatManager->m_keyboard.lock();
     auto locked = kb ? kb->m_modifiersState.locked : 0;
@@ -412,11 +412,11 @@ static std::vector<std::string> split(const std::string& s, char d) {
 static std::string doKey(const std::string& combo, SP<CWLSurfaceResource> surf) {
     auto km = keymap();
     if (!km)
-        return "error: нет клавиатуры";
+        return "error: no keyboard";
     xkb_mod_mask_t mods = 0;
     auto           parts = split(combo, '+');
     if (parts.empty())
-        return "error: пустое сочетание";
+        return "error: empty combination";
     for (size_t i = 0; i + 1 < parts.size(); ++i) {
         std::string m = parts[i];
         for (auto& c : m)
@@ -430,13 +430,13 @@ static std::string doKey(const std::string& combo, SP<CWLSurfaceResource> surf) 
         else if (m == "super" || m == "meta" || m == "win" || m == "logo")
             mods |= modMask(km, XKB_MOD_NAME_LOGO);
         else
-            return "error: неизвестный модификатор " + m;
+            return "error: unknown modifier " + m;
     }
     auto sym = xkb_keysym_from_name(parts.back().c_str(), XKB_KEYSYM_NO_FLAGS);
     if (sym == XKB_KEY_NoSymbol)
         sym = xkb_keysym_from_name(parts.back().c_str(), XKB_KEYSYM_CASE_INSENSITIVE);
     if (sym == XKB_KEY_NoSymbol && parts.back().size() <= 4) {
-        // один символ: «a», «ф», «/»
+        // a single character: "a", "/", or a Cyrillic letter
         uint32_t cp = 0;
         auto     s  = parts.back();
         unsigned char c0 = s[0];
@@ -446,23 +446,23 @@ static std::string doKey(const std::string& combo, SP<CWLSurfaceResource> surf) 
         sym = xkb_utf32_to_keysym(cp);
     }
     if (sym == XKB_KEY_NoSymbol)
-        return "error: неизвестная клавиша " + parts.back();
+        return "error: unknown key " + parts.back();
     SKeyHit k;
-    // с модификаторами (ctrl+c) — клавиша латинской раскладки по нижнему регистру: так понимают сочетания
+    // with modifiers (ctrl+c): the lowercase key of the Latin layout, since that is how shortcuts are interpreted
     if (!findKeysym(xkb_keysym_to_lower(sym), k) && !findKeysym(sym, k))
-        return "error: клавиши нет в раскладке";
+        return "error: key not in layout";
     if (xkb_keysym_to_lower(sym) != sym && !mods) {
-        findKeysym(sym, k); // одиночная заглавная — с Shift уровня
+        findKeysym(sym, k); // a single uppercase letter: with the Shift level
     }
     SKeyboardBorrow kb(surf);
     if (!kb.ok)
-        return "error: окно не приняло фокус клавиатуры";
+        return "error: window did not accept keyboard focus";
     uint32_t t = nowMs();
     tap(t, k, mods);
     return "ok";
 }
 
-// UTF-8 → кодовые точки
+// UTF-8 → code points
 static std::vector<uint32_t> utf8(const std::string& s) {
     std::vector<uint32_t> out;
     for (size_t i = 0; i < s.size();) {
@@ -483,7 +483,7 @@ static std::vector<uint32_t> utf8(const std::string& s) {
 
 static std::string doType(const std::string& text, SP<CWLSurfaceResource> surf) {
     if (!keymap())
-        return "error: нет клавиатуры";
+        return "error: no keyboard";
     std::vector<SKeyHit> keys;
     std::string          missing;
     for (auto cp : utf8(text)) {
@@ -496,26 +496,26 @@ static std::string doType(const std::string& text, SP<CWLSurfaceResource> surf) 
         keys.push_back(k);
     }
     if (!missing.empty())
-        return "error: нет в раскладках: " + missing; // ничего не печатаем — пусть вызывающий возьмёт буфер обмена
+        return "error: not in layouts: " + missing; // nothing is typed, the caller falls back to the clipboard; core/akari/hands.py matches this text
     SKeyboardBorrow kb(surf);
     if (!kb.ok)
-        return "error: окно не приняло фокус клавиатуры";
+        return "error: window did not accept keyboard focus";
     uint32_t t = nowMs();
     for (auto& k : keys)
         tap(t, k, 0);
     return std::format("ok {}", keys.size());
 }
 
-// ---------- команды
+// ---------- commands
 
 static std::string handleCmd(const std::string& req) {
     std::stringstream ss(req);
     std::string       word, cmd;
     ss >> word; // "hand"
     ss >> cmd;
-    // под экраном блокировки рука не работает: окна за ним — не её дело
+    // the hand does not work under the lock screen: the windows behind it are off limits
     if (cmd != "where" && g_pSessionLockManager && g_pSessionLockManager->isSessionLocked())
-        return "error: экран заблокирован";
+        return "error: screen is locked";
     auto num = [&](double& v) { return (bool)(ss >> v); };
 
     if (cmd == "where") {
@@ -539,7 +539,7 @@ static std::string handleCmd(const std::string& req) {
         {
             SPointerBorrow pb(t);
             if (!pb.ok)
-                return "error: поверхность не приняла указатель (захват?)";
+                return "error: surface did not accept the pointer (grab?)";
             uint32_t ms = nowMs();
             motion(ms, t.local);
             for (int i = 0; i < std::max(1, n); ++i) {
@@ -563,11 +563,11 @@ static std::string handleCmd(const std::string& req) {
         auto t = findTarget({x1, y1});
         if (!t.surf)
             return "error: " + t.what;
-        // во время перетаскивания события идут той же поверхности (как неявный захват при зажатой кнопке)
+        // during a drag events go to the same surface (like the implicit grab while a button is held)
         Vector2D origin = Vector2D{x1, y1} - t.local;
         SPointerBorrow pb(t);
         if (!pb.ok)
-            return "error: поверхность не приняла указатель";
+            return "error: surface did not accept the pointer";
         uint32_t ms  = nowMs();
         uint32_t btn = parseButton(b);
         motion(ms, t.local);
@@ -593,7 +593,7 @@ static std::string handleCmd(const std::string& req) {
             return "error: " + t.what;
         SPointerBorrow pb(t);
         if (!pb.ok)
-            return "error: поверхность не приняла указатель";
+            return "error: surface did not accept the pointer";
         uint32_t ms = nowMs();
         motion(ms, t.local);
         auto axis = [&](wl_pointer_axis a, double notches) {
@@ -611,12 +611,12 @@ static std::string handleCmd(const std::string& req) {
         return "ok " + t.what;
     }
     if (cmd == "key" || cmd == "type") {
-        // всё после имени команды, переводы строк тоже (getline обрезал бы текст на первой строке)
+        // everything after the command name, newlines included (getline would cut the text at the first line)
         std::string rest = req.substr(std::min(req.size(), req.find(cmd) + cmd.size()));
         if (!rest.empty() && rest[0] == ' ')
             rest.erase(0, 1);
-        // кому: @focus — окну с фокусом клавиатуры (диктовка пользователя), @X,Y — окну в точке,
-        // по умолчанию — окну последнего клика руки, а если его нет — окну с фокусом
+        // target: @focus is the window with keyboard focus (user dictation), @X,Y the window at the point;
+        // by default the window of the hand's last click, or the focused window if there is none
         SP<CWLSurfaceResource> surf = g_lastKbTarget.lock();
         if (!rest.empty() && rest[0] == '@') {
             auto        sp  = rest.find(' ');
@@ -625,11 +625,11 @@ static std::string handleCmd(const std::string& req) {
             if (tok == "focus")
                 surf = nullptr;
             else if (tok == "last")
-                ; // окно последнего клика (явно — чтобы текст, начинающийся с «@», не приняло за адрес)
+                ; // last-click window (explicit, so text starting with "@" is not taken for an address)
             else {
                 double x = 0, y = 0;
                 if (sscanf(tok.c_str(), "%lf,%lf", &x, &y) != 2)
-                    return "error: адрес вида @X,Y или @focus";
+                    return "error: address must be @X,Y or @focus";
                 auto t = findTarget({x, y});
                 if (!t.kbSurf)
                     return "error: " + t.what;
@@ -646,7 +646,7 @@ static std::string handleCmd(const std::string& req) {
         return doType(rest, surf);
     }
     if (cmd == "target") {
-        return g_lastKbTarget.lock() ? g_lastWhat : "нет";
+        return g_lastKbTarget.lock() ? g_lastWhat : "none"; // core/akari/hands.py compares against this
     }
     if (cmd == "forget") {
         g_lastKbTarget.reset();
@@ -661,18 +661,18 @@ APICALL EXPORT std::string PLUGIN_API_VERSION() {
 
 APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     PHANDLE = handle;
-    // собран под другой Hyprland — не грузиться (иначе разные раскладки структур = падение всей сессии)
-    // сверяем коммит Hyprland, aquamarine и hyprutils (hyprgraphics сервер 0.57.2 отчитывает неверно, плагину он не нужен)
+    // built against a different Hyprland: refuse to load (mismatched struct layouts would crash the whole session)
+    // compare the Hyprland, aquamarine and hyprutils commits (server 0.57.2 reports hyprgraphics wrongly; the plugin doesn't need it)
     auto core = [](std::string h) { return h.substr(0, h.find("_hg_")); };
     if (core(__hyprland_api_get_hash()) != core(__hyprland_api_get_client_hash()))
-        throw std::runtime_error(std::format("akari-hand собран под другую версию Hyprland ({} ≠ {}): пересобрать make", __hyprland_api_get_hash(), __hyprland_api_get_client_hash()));
+        throw std::runtime_error(std::format("akari-hand was built for a different Hyprland version ({} ≠ {}): rebuild with make", __hyprland_api_get_hash(), __hyprland_api_get_client_hash()));
     g_cmd   = HyprlandAPI::registerHyprCtlCommand(PHANDLE,
                                                   IPC::Socket1::SCommand{
                                                       .name    = "hand",
                                                       .match   = IPC::Socket1::COMMAND_MATCH_PREFIX,
                                                       .handler = [](const IPC::Socket1::SRequest& r) -> IPC::Socket1::SResponse { return handleCmd(r.command); },
                                                   });
-    return {"akari-hand", "Вторая рука: клики и клавиши без движения курсора пользователя", "akari", "1.0"};
+    return {"akari-hand", "Second hand: clicks and keys without moving the user's cursor", "akari", "1.0"};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {

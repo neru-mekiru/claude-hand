@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""hand-wait — то же, что инструмент hand `wait`, без ограничения по времени (для Monitor).
+"""hand-wait: same as the hand `wait` tool, without the time cap (for Monitor).
   hand-wait WINDOW [--until reply|change|text|gone] [--query Q] [--quiet S] [--timeout S]
   hand-wait --path FILE [--quiet S] [--timeout S]
-Выход 0 — событие (текст в stdout), 2 — таймаут."""
+Exit 0: event (text on stdout); 2: timeout."""
 import os, sys, argparse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 import io, contextlib

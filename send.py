@@ -1,19 +1,20 @@
-"""Надёжная отправка текста в чат любого окна — без снимков.
+"""Reliable sending of text into the chat of any window, without screenshots.
 
-Шаги: найти поле ввода по дереву доступности → кликнуть в него вторым курсором (клавиатура окна
-уходит руке, фокус пользователя не трогается) → очистить → набрать → ПРОВЕРИТЬ чтением, что в поле
-дошёл весь текст (хвост) → Enter → проверить, что поле опустело (сообщение ушло) → по желанию ждать ответ.
+Steps: find the input field in the accessibility tree → click it with the second cursor (the window's keyboard
+goes to the hand, the user's focus is untouched) → clear → type → VERIFY by reading that the whole text (its
+tail) reached the field → Enter → verify that the field emptied (the message went out) → optionally wait for a reply.
 
-Набор идёт раскладками (плагин akari-hand). Типографские знаки, которых в раскладках нет, заменяются
-(«» → "", — → -, … → ...); оставшиеся неизвестные символы — ошибка ДО набора, ничего не печатается.
+Typing goes through keyboard layouts (the akari-hand plugin). Typographic characters missing from the layouts
+are replaced («» → "", — → -, … → ...); any other unknown character is an error BEFORE typing, nothing is typed.
 
-Используется MCP-инструментом hand `send` и командой `hand-send`.
+Used by the hand MCP tool `send` and by the `hand-send` command.
 """
 import re, time
 
 import ax
 
-# поля ввода чатов: роль + имя. Имя — подсказка, решает editable.
+# Chat input fields: role + name. The name is a hint; the editable state decides.
+# CHATTY also matches Russian field names (message, write, reply, ask, enter).
 FIELD_ROLES = ("entry", "combo box", "paragraph", "text", "section", "document text", "terminal")
 CHATTY = re.compile(r"prompt|message|reply|write|ask|chat|type|сообщ|напиш|ответ|спрос|введите", re.I)
 
@@ -27,15 +28,15 @@ def normalize(text):
 
 
 def _flat(s):
-    """Сравнение без учёта пробелов/переводов строк (поле может показывать ⏎, ￼, двойные пробелы)."""
-    s = re.sub(r"(?m)^([ \t]*)[•◦▪‣*](?=[ \t])", r"\1-", s or "")   # маркер списка редактора «•» = набранный «-»
-    s = re.sub(r"(?m)^(\d+\.|-)[ \t]+(?=\1)", "", s)               # и «2. 2.», если редактор всё же задвоил
+    """Comparison ignoring spaces/newlines (a field may show ⏎, ￼, double spaces)."""
+    s = re.sub(r"(?m)^([ \t]*)[•◦▪‣*](?=[ \t])", r"\1-", s or "")   # editor's list bullet «•» = the typed «-»
+    s = re.sub(r"(?m)^(\d+\.|-)[ \t]+(?=\1)", "", s)               # and «2. 2.» if the editor doubled it anyway
     return re.sub(r"[\s⏎￼​]+", "", s)
 
 
 def field_text(a, limit=200000):
-    """Весь текст поля. По правилам AT-SPI «￼» в тексте узла — место вложенного объекта: k-й «￼» = k-й ребёнок
-    (так Chromium отдаёт поле из нескольких абзацев). Раскрываем рекурсивно."""
+    """Full text of a field. Per AT-SPI, «￼» in a node's text marks an embedded object: the k-th «￼» is the k-th
+    child (this is how Chromium exposes a multi-paragraph field). Expanded recursively."""
     A = ax._atspi()
 
     def expand(n, depth=0):
@@ -55,7 +56,7 @@ def field_text(a, limit=200000):
                     else:
                         out.append(ch)
                 return "\n".join(x for x in out if x) if all(len(x) > 1 or x == "\n" for x in out if x) else "".join(out)
-            if not t and kids and depth < 8:          # контейнер без своего текста
+            if not t and kids and depth < 8:          # container without text of its own
                 return "\n".join(x for x in (expand(c, depth + 1) for c in kids if c is not None) if x)
             return t
         except Exception:
@@ -64,10 +65,10 @@ def field_text(a, limit=200000):
 
 
 def find_field(client, origin, query=None):
-    """Поле ввода окна. Возвращает (accessible, rect, описание) или бросает ValueError со списком полей."""
+    """The window's input field. Returns (accessible, rect, description) or raises ValueError listing the fields."""
     root, _ = ax.find_root(client)
     if root is None:
-        raise ValueError("у окна нет дерева доступности (Electron без --force-renderer-accessibility?)")
+        raise ValueError("window has no accessibility tree (Electron without --force-renderer-accessibility?)")
     lines, nodes, _st = ax.walk(root, origin, interactive=True, max_lines=4000, max_nodes=25000, time_limit=20)
     q = (query or "").lower().strip()
     cands = []
@@ -85,11 +86,11 @@ def find_field(client, origin, query=None):
             score += 40
         if role in ("entry", "combo box"):
             score += 10
-        score += rect[1] / 1000.0 + rect[2] / 10000.0      # ниже и шире — вероятнее строка ввода чата
+        score += rect[1] / 1000.0 + rect[2] / 10000.0      # lower and wider: more likely the chat input line
         cands.append((score, nodes[i][0], rect, f"{role} «{name or text[:30]}»"))
     if not cands:
-        raise ValueError("не нашёл поле ввода" + (f" «{query}»" if q else "") + " — открыт ли нужный чат?")
-    # абзац внутри поля (Chromium) и само поле — одно и то же: берём лучший по счёту
+        raise ValueError("input field not found" + (f" \"{query}\"" if q else "") + " (is the right chat open?)")
+    # a paragraph inside the field (Chromium) and the field itself are the same thing: take the best score
     cands.sort(key=lambda c: -c[0])
     return cands[0][1], cands[0][2], cands[0][3]
 
@@ -99,7 +100,7 @@ MARK_RE = re.compile(r"(?:^|\n)[ \t]*(\d+[.)]|[•◦▪‣*-])[ \t]*$")
 
 
 def _auto_mark(client, origin, query, a):
-    """Маркер, который редактор поставил в начало новой (пока пустой) строки: «3.» или «•»; иначе None."""
+    """The marker the editor put at the start of a new (still empty) line: «3.» or «•»; otherwise None."""
     time.sleep(0.08)
     try:
         t = field_text(find_field(client, origin, query)[0])
@@ -110,14 +111,14 @@ def _auto_mark(client, origin, query, a):
 
 
 def send(client, origin, text, *, click, key, type_, query=None, clear=True, enter=True, newline="shift"):
-    """click(X, Y) / key(combo) / type_(text) — функции руки (второй курсор). Возвращает (ok, отчёт)."""
+    """click(X, Y) / key(combo) / type_(text) are the hand functions (second cursor). Returns (ok, report)."""
     text = normalize(text).strip("\n")
     if not text.strip():
-        return False, "пустой текст"
+        return False, "empty text"
     a, rect, what = find_field(client, origin, query)
     Y = int(rect[1] + rect[3] / 2)
     before = field_text(a)
-    # точка клика: поле могут на миг закрыть слои оболочки (питомцы caelestia-crab ходят понизу) — пробуем вдоль поля
+    # click point: shell layers can briefly cover the field (e.g. desktop pets walking along the bottom), so try along the field
     err = None
     for dx in (min(rect[2] / 2, 60), rect[2] * 0.35, rect[2] * 0.6, rect[2] * 0.85):
         X = int(rect[0] + dx)
@@ -137,30 +138,30 @@ def send(client, origin, text, *, click, key, type_, query=None, clear=True, ent
     lines = text.split("\n")
     for i, ln in enumerate(lines):
         if i and (mark := _auto_mark(client, origin, query, a)):
-            # редактор сам продолжил список (Antigravity, Claude…): свой номер/дефис не печатаем, иначе «2. 2.»
+            # the editor continued the list itself (Antigravity, Claude…): skip our own number/dash, otherwise «2. 2.»
             m = LIST_RE.match(ln)
             if m:
                 ln = ln[m.end():]
-            else:                                  # список кончился, а редактор держит пустой пункт — выйти из него
+            else:                                  # list ended but the editor holds an empty item: leave it
                 key("BackSpace")
                 time.sleep(0.12)
                 if _auto_mark(client, origin, query, a):
                     key("BackSpace")
         if ln:
             try:
-                def _now():                            # поле ищется заново: после клика Electron пересоздаёт
-                    try:                               # объект, и старый показывал застывший текст (10.12)
+                def _now():                            # look the field up again: after a click Electron recreates
+                    try:                               # the object, and the old one showed frozen text
                         return _flat(field_text(find_field(client, origin, query)[0]))
                     except ValueError:
                         return _flat(field_text(a))
-                r = type_(ln, check=_now)               # рука сверяет, дошли ли буквы
+                r = type_(ln, check=_now)               # the hand checks whether the letters arrived
             except TypeError:
                 r = type_(ln)
             if isinstance(r, str) and r.startswith("error"):
-                return False, f"набор не удался: {r} (поле {what})"
+                return False, f"typing failed: {r} (field {what})"
         if i < len(lines) - 1:
             key("shift+Return" if newline == "shift" else "Return")
-    # проверка: дошёл ли весь текст
+    # verify that the whole text arrived
     want = _flat(text)
     got = ""
     for _ in range(12):
@@ -170,18 +171,18 @@ def send(client, origin, text, *, click, key, type_, query=None, clear=True, ent
             break
     else:
         tail = got[-60:]
-        return False, (f"в поле {what} не тот текст: ждал хвост «{want[-40:]}», а там «{tail[-40:]}» "
-                       f"({len(got)}/{len(want)} знаков без пробелов). Enter не нажат.")
+        return False, (f"wrong text in field {what}: expected tail \"{want[-40:]}\", found \"{tail[-40:]}\" "
+                       f"({len(got)}/{len(want)} non-space chars). Enter not pressed.")
     if not enter:
-        return True, f"набрано в {what} ({len(text)} симв.), Enter не нажимал"
+        return True, f"typed into {what} ({len(text)} chars), Enter not pressed"
     key("Return")
     for _ in range(16):
         time.sleep(0.25)
-        try:                                   # после отправки приложение может пересоздать поле
+        try:                                   # the app may recreate the field after sending
             a2 = find_field(client, origin, query)[0]
         except ValueError:
             a2 = a
         now = _flat(field_text(a2))
         if want[-30:] not in now:
-            return True, f"отправлено в {what} ({len(text)} симв.)"
-    return False, f"Enter нажат, но текст остался в поле {what} — не ушло (занято? кнопка отправки неактивна?)"
+            return True, f"sent to {what} ({len(text)} chars)"
+    return False, f"Enter pressed, but the text is still in field {what}: not sent (busy? send button disabled?)"

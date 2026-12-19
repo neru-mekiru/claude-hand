@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""claude-hand-events — слушает события доступности (AT-SPI) всех приложений и пишет, когда у какого процесса
-что-то менялось. Claude Hand по этому файлу понимает, можно ли взять дерево окна из памяти (событий не было —
-окно то же) и когда окно после действия затихло — без повторных обходов (19.12, «как Skydive»).
+"""claude-hand-events: listens to accessibility (AT-SPI) events from all applications and records when each
+process last changed something. From this file Claude Hand knows whether a window's tree can be served from
+cache (no events means the window is unchanged) and when a window has gone quiet after an action, without
+re-walking the tree.
 
-Файл: $XDG_RUNTIME_DIR/claude-hand/events.json = {"t": сейчас, "start": запуск, "pids": {pid: время последнего события}}.
-Пишется не чаще 20 раз в секунду и раз в 2 с как пульс (по "t" читатель видит, что служба жива).
-GTK, Qt и Gecko (Zen, Firefox) события шлют; Chromium/Electron — почти нет, для них Claude Hand по-прежнему опрашивает.
+File: $XDG_RUNTIME_DIR/claude-hand/events.json = {"t": now, "start": start time, "pids": {pid: time of last event}}.
+Written at most 20 times per second, plus every 2 s as a heartbeat (readers use "t" to see the service is alive).
+GTK, Qt and Gecko (Zen, Firefox) emit events; Chromium/Electron barely do, so Claude Hand still polls those.
 """
 import json
 import os
@@ -19,7 +20,7 @@ from gi.repository import Atspi, GLib  # noqa: E402
 RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "claude-hand")
 OUT = os.path.join(RUN, "events.json")
 STATE = {"pids": {}, "dirty": True, "last_write": 0.0, "start": time.time(), "n": 0, "last": 0.0, "apps": None}
-APP_PID = {}                     # имя шины приложения -> pid (чтобы не спрашивать на каждое событие)
+APP_PID = {}                     # application bus name -> pid (so we don't ask on every event)
 
 
 def pid_of(ev):
@@ -66,9 +67,9 @@ TYPES = ("object:", "window:", "focus:", "document:")
 
 
 def watch_apps(listener):
-    """19.12: после перезапуска Claude Desktop служба перестала получать события (пульс шёл, событий — ноль) и
-    Claude Hand отдавал устаревшее дерево из памяти. Теперь при смене набора приложений на шине подписка
-    переоформляется, а держатели памяти (live.py) не верят файлу, где давно нет ни одного события."""
+    """After Claude Desktop restarted, the service stopped receiving events (heartbeat kept going, zero events)
+    and Claude Hand served a stale cached tree. Now the subscription is renewed whenever the set of applications
+    on the bus changes, and cache users (live.py) distrust a file that has seen no events for a long time."""
     try:
         d = Atspi.get_desktop(0)
         apps = tuple(sorted(str(d.get_child_at_index(i).get_process_id()) for i in range(d.get_child_count())
@@ -83,7 +84,7 @@ def watch_apps(listener):
                 pass
             listener.register(t)
         APP_PID.clear()
-        print("claude-hand-events: набор приложений сменился — подписка заново", file=sys.stderr, flush=True)
+        print("claude-hand-events: application set changed, resubscribing", file=sys.stderr, flush=True)
     STATE["apps"] = apps
     return True
 
@@ -96,7 +97,7 @@ def main():
         listener.register(t)
     GLib.timeout_add(50, flush)
     GLib.timeout_add(2000, watch_apps, listener)
-    print("claude-hand-events: слушаю", file=sys.stderr, flush=True)
+    print("claude-hand-events: listening", file=sys.stderr, flush=True)
     Atspi.event_main()
 
 

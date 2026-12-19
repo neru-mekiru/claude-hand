@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""MCP-сервер «claude-hand» (Claude Hand, бывш. hand): computer use со своим курсором для любых агентов (Claude Code, Antigravity, …).
+"""MCP server "claude-hand" (Claude Hand, formerly hand): computer use with its own cursor for any agent (Claude Code, Antigravity, …).
 
-Снимок экрана — grim; клики, прокрутка, клавиши и текст — через плагин Hyprland akari-hand (hand/main.cpp), тот же,
-что у Акари: события уходят прямо окну под точкой, настоящий курсор пользователя не двигается, его окно не теряет
-фокус. Работаем вдвоём на одном экране.
+Screenshots via grim; clicks, scrolling, keys and text via the Hyprland plugin akari-hand (hand/main.cpp), the same
+one Akari uses: events go straight to the window under the point, the user's real cursor does not move and their
+window keeps focus. Agent and user work side by side on one screen.
 
-Координаты — в пикселях последнего снимка (screenshot): сервер помнит, какой монитор и в каком масштабе снят.
-Без зависимостей: JSON-RPC 2.0 по stdin/stdout, по сообщению в строке.
+Coordinates are pixels of the last screenshot: the server remembers which monitor was captured and at what scale.
+No dependencies: JSON-RPC 2.0 over stdin/stdout, one message per line.
 """
 import base64
 import json
@@ -16,15 +16,15 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))
-from akari import hands  # noqa: E402  — загрузка/пересборка плагина и сокет Hyprland
+from akari import hands  # noqa: E402  — plugin load/rebuild and the Hyprland socket
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import ax  # noqa: E402  — дерево доступности (AT-SPI)
-import live  # noqa: E402  — дерево из памяти по событиям (claude-hand-events)
+import ax  # noqa: E402  — accessibility tree (AT-SPI)
+import live  # noqa: E402  — event-driven tree cache (claude-hand-events)
 
 VIEW_W = 1280
-OUT = sys.stdout               # протокол — только сюда; print() из модулей Акари уходит в stderr
+OUT = sys.stdout               # protocol output only; print() from Akari modules goes to stderr
 sys.stdout = sys.stderr
-STATE = {"mon": None}          # последний снятый монитор: name, x, y, w, h, k (пиксели снимка -> экран)
+STATE = {"mon": None}          # last captured monitor: name, x, y, w, h, k (screenshot pixels -> screen)
 
 
 SERVER_ICONS = [{"src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMyNjI0MjAiLz48ZyBmaWxsPSJub25lIiBzdHJva2U9IiNlOGEwNGMiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik0yMiAzNFYxNmEzIDMgMCAwIDEgNiAwdjE0TTI4IDMwVjEyYTMgMyAwIDAgMSA2IDB2MThNMzQgMzBWMTRhMyAzIDAgMCAxIDYgMHYxOE00MCAzMlYyMmEzIDMgMCAwIDEgNiAwdjE4YzAgOS02IDE0LTE0IDE0LTcgMC0xMS0zLTE0LThsLTYtMTBhMyAzIDAgMCAxIDUtM2w0IDUiLz48L2c+PC9zdmc+Cg==", "mimeType": "image/svg+xml", "sizes": ["any"]}]
@@ -46,14 +46,14 @@ def pick(name=None):
         for m in ms:
             if m["name"] == name:
                 return m
-        raise ValueError(f"нет монитора {name}; есть: {', '.join(m['name'] for m in ms)}")
+        raise ValueError(f"no monitor {name}; available: {', '.join(m['name'] for m in ms)}")
     return next((m for m in ms if m["focused"]), ms[0])
 
 
 def to_screen(x, y):
     m = STATE["mon"]
     if not m:
-        raise ValueError("сначала screenshot — координаты считаются по последнему снимку")
+        raise ValueError("take a screenshot first: coordinates refer to the last screenshot")
     return int(round(m["x"] + float(x) * m["k"])), int(round(m["y"] + float(y) * m["k"]))
 
 
@@ -62,21 +62,21 @@ def to_view(X, Y):
     return int(round((X - m["x"]) / m["k"])), int(round((Y - m["y"]) / m["k"]))
 
 
-# ---------------- видимый курсор агента (AgentCursors в интерфейсе Акари) ----------------
+# ---------------- visible agent cursor (AgentCursors in the Akari UI) ----------------
 AKARI_SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "akari", "ui.sock")
 WHO = {"who": "agent", "label": "Agent", "at": None, "say": None}
 
 
 def intent(text=None):
-    """Что агент делает сейчас, словами для плашки курсора («open KIRI», «message to Fable»). Латиница — подписи
-    курсора английские (решение пользователя 07.10). None — снова обычные глаголы (click, typing…)."""
+    """What the agent is doing right now, as words for the cursor label ("open KIRI", "message to Fable"). Cursor
+    labels are in English. None goes back to the default verbs (click, typing…)."""
     WHO["say"] = text[:40] if text else None
 
 
 def set_client(info):
-    """Кто действует. Рой (10.12): у каждого агента своя стрелка — who уникален на экземпляр (HAND_ID, у MCP-сервера —
-    pid родителя, т. е. сессии), семейство даёт цвет (claude — оранжевый, gemini/antigravity — синий),
-    подпись — HAND_LABEL или имя семейства («Gemini», «Claude»)."""
+    """Who is acting. Swarm: each agent gets its own arrow. `who` is unique per instance (HAND_ID; for the MCP server,
+    the parent pid, i.e. the session), the family sets the colour (claude: orange, gemini/antigravity: blue),
+    and the label is HAND_LABEL or the family name ("Gemini", "Claude")."""
     name = str((info or {}).get("name") or "agent")
     low = name.lower()
     fam = "Claude" if "claude" in low else "Gemini" if ("antigravity" in low or "gemini" in low) else name[:24]
@@ -86,8 +86,8 @@ def set_client(info):
 
 
 def window_lock(c, timeout=90):
-    """Замок на окно на время составного действия (клик в поле → набор → Enter): два агента роя не пишут в одно окно
-    одновременно. Блокирует до timeout с, потом ошибка."""
+    """Per-window lock for the duration of a compound action (click into field → type → Enter), so two agents of the
+    swarm never write into the same window at once. Blocks up to `timeout` s, then raises."""
     import contextlib
     import fcntl
 
@@ -95,7 +95,7 @@ def window_lock(c, timeout=90):
 
     @contextlib.contextmanager
     def _lk():
-        if _HELD.get(name):                     # уже держим в этом процессе (send → type_) — повторно не ждать себя
+        if _HELD.get(name):                     # already held by this process (send → type_): don't wait on ourselves
             _HELD[name] += 1
             try:
                 yield
@@ -113,7 +113,7 @@ def window_lock(c, timeout=90):
             except BlockingIOError:
                 if time.time() - t0 > timeout:
                     fh.close()
-                    raise RuntimeError("окно занято другим агентом дольше %d с" % timeout)
+                    raise RuntimeError("window held by another agent for more than %d s" % timeout)
                 time.sleep(0.3)
         _HELD[name] = 1
         try:
@@ -127,9 +127,9 @@ def window_lock(c, timeout=90):
 
 _HELD = {}
 
-# Окна, которые теряют поле ввода, когда фокус клавиатуры второй руки на миг уходит в другое окно (опыт 10.12:
-# Claude Desktop при чужом наборе получает только первые буквы; Antigravity — всё). Набор в такое окно занимает
-# клавиатуру роя целиком; в остальные окна агенты печатают параллельно (общий замок).
+# Windows that lose their input field when the second hand's keyboard focus briefly moves to another window
+# (Claude Desktop receives only the first letters while another agent types; Antigravity receives everything).
+# Typing into such a window takes the swarm keyboard exclusively; other windows are typed into in parallel (shared lock).
 FRAGILE = ("com.anthropic.claude", "claude")
 
 
@@ -142,7 +142,7 @@ def kb_lock(exclusive, timeout=120):
 
     @contextlib.contextmanager
     def _lk():
-        if _KB["depth"]:                        # уже держим (набор → повторный клик) — не ждать самих себя
+        if _KB["depth"]:                        # already held (typing → re-click): don't wait on ourselves
             _KB["depth"] += 1
             try:
                 yield
@@ -167,7 +167,7 @@ def kb_lock(exclusive, timeout=120):
                     shown = True
                 if time.time() - t0 > timeout:
                     fh.close()
-                    raise RuntimeError("клавиатура роя занята дольше %d с" % timeout)
+                    raise RuntimeError("swarm keyboard busy for more than %d s" % timeout)
                 time.sleep(0.2)
         _KB["depth"] = 1
         try:
@@ -180,20 +180,20 @@ def kb_lock(exclusive, timeout=120):
 
 
 def input_lock(timeout=180):
-    """Клавиатура второй руки одна на весь рой, и клик в поле тоже переносит её фокус: составное действие
-    (клик → набор → Enter) держит общий замок целиком. Читать и думать агенты могут параллельно."""
+    """The second hand has one keyboard for the whole swarm, and a click into a field also moves its focus, so a
+    compound action (click → type → Enter) holds the shared lock throughout. Agents can read and think in parallel."""
     return window_lock({"address": "keyboard"}, timeout=timeout)
 
 
 _AK = {"sock": None}
-if os.environ.get("HAND_WHO"):                  # CLI-обёртки (crew, hand-do…) — подпись курсора как у MCP-клиента
+if os.environ.get("HAND_WHO"):                  # CLI wrappers (crew, hand-do…): cursor label as for an MCP client
     set_client({"name": os.environ["HAND_WHO"]})
 
 
 def akari_send(ev):
-    """Одно постоянное соединение с ядром Акари. Закрывать сразу после записи нельзя: ядро при подключении шлёт
-    своё состояние, запись в закрытый сокет рвёт соединение — и наша команда терялась. Всё, что ядро шлёт, —
-    вычитывается и выбрасывается в фоне (иначе его буфер рос бы)."""
+    """One persistent connection to the Akari core. It must not be closed right after writing: the core sends its
+    state on connect, and a write to a closed socket resets the connection, losing our command. Everything the
+    core sends is read and discarded in the background (otherwise its buffer would keep growing)."""
     import socket
     import threading
     line = (json.dumps(ev, ensure_ascii=False) + "\n").encode()
@@ -230,7 +230,7 @@ TRACE = os.path.expanduser("~/.local/state/crew/cursor.log")
 
 
 def _trace(ev, ok):
-    """Журнал курсора: каждое показанное (или не дошедшее) действие — строкой. Проверка «всё ли с курсором»."""
+    """Cursor log: one line per shown (or undelivered) action, to check that every action was visible."""
     try:
         import inspect
         who = next((f"{os.path.basename(f.filename)}:{f.function}" for f in inspect.stack()[2:6]
@@ -242,9 +242,9 @@ def _trace(ev, ok):
         pass
 
 
-# Скорость действий (как у Skydive: Deliberate / Balanced / Fast): сколько летит курсор и сколько ждём после.
-# Курсор виден всегда — меняется только темп. По умолчанию — ~/.config/hand/speed или HAND_SPEED; batch speed=… — на вызов.
-SPEEDS = {  # перелёт: min(cap, base + путь/div); пауза после прилёта; первое появление
+# Action speed (like Skydive: Deliberate / Balanced / Fast): how long the cursor flies and how long we pause after.
+# The cursor is always visible; only the pace changes. Default: ~/.config/hand/speed or HAND_SPEED; batch speed=… per call.
+SPEEDS = {  # flight: min(cap, base + distance/div); pause after arrival; first appearance
     "deliberate": (0.60, 0.20, 4000, 0.12, 0.32),
     "balanced": (0.32, 0.10, 6000, 0.05, 0.20),
     "fast": (0.14, 0.04, 12000, 0.015, 0.10),
@@ -263,10 +263,10 @@ def speed():
 
 
 
-# ---------------- стоп (Super+Esc → claude-hand-stop): как у Skydive — пользователь главнее ----------------
+# ---------------- stop (Super+Esc → claude-hand-stop): as in Skydive, the user always wins ----------------
 STOP_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "claude-hand", "stop")
-STOP_HOLD = 20.0                 # сколько секунд после стопа отклоняются и новые действия
-CALL = {"t": time.time()}        # начало текущего вызова инструмента (CLI-обёртки — запуск процесса)
+STOP_HOLD = 20.0                 # for how many seconds after a stop new actions are rejected too
+CALL = {"t": time.time()}        # start of the current tool call (for CLI wrappers: process start)
 
 
 class Stopped(Exception):
@@ -279,12 +279,12 @@ def check_stop():
     except (OSError, ValueError):
         return
     if ts > CALL["t"] or time.time() - ts < STOP_HOLD:
-        raise Stopped("пользователь нажал стоп (Super+Esc): действия остановлены. Не продолжай сам — "
-                      "спроси пользователя, что дальше")
+        raise Stopped("the user pressed stop (Super+Esc): actions halted. Do not continue on your own; "
+                      "ask the user what to do next")
 
 def ghost(act, X=None, Y=None, rect=None, text=None, items=None):
-    """Показать курсор агента и дождаться его перелёта (как у Акари: движение и клик совпадают). Нет ядра Акари —
-    просто без картинки."""
+    """Show the agent cursor and wait for it to arrive (as in Akari: movement and click coincide). Without the
+    Akari core running, nothing is drawn."""
     if act not in ("read", "look", "probe"):
         check_stop()
     cap, base, div, after, appear = SPEEDS[speed()]
@@ -300,23 +300,24 @@ def ghost(act, X=None, Y=None, rect=None, text=None, items=None):
         ev["say"] = WHO["say"]
     if X is not None:
         ev.update(x=X, y=Y)
-    if text:                                    # набираемый текст — его оставляет каретка курсора
+    if text:                                    # text being typed: left behind by the cursor caret
         ev["text"] = text.replace("\n", " ⏎ ")[:120]
-    if rect:                                    # цель: снятая область / читаемое окно / элемент (экранные)
+    if rect:                                    # target: captured area / window being read / element (screen coords)
         ev.update(rx=int(rect[0]), ry=int(rect[1]), rw=int(rect[2]), rh=int(rect[3]))
-    if items:                                   # read: прочитанные элементы — волна отдельно по каждому (10.12)
+    if items:                                   # read: elements that were read, each gets its own highlight wave
         ev["items"] = [[int(v) for v in r[:4]] + list(r[4:5]) for r in items[:SCAN_MAX]]
     ok = akari_send(ev)
     _trace(ev, ok)
     if not ok:
         return
-    # первый выход — курсор проявляется у цели (~0,3 с), иначе клик случится раньше, чем его видно
+    # first appearance: the cursor fades in at the target (~0.3 s), otherwise the click would happen before it is visible
     time.sleep(appear if first else dur + (after if X is not None else 0))
 
 
 def press(a, rect, act="press"):
-    """Нажать элемент действием приложения, ПОКАЗАВ курсор агента у цели (rect — экранный). Все GUI-шаги
-    скриптов (crew, replywatch) идут через это, а не через голый ax.do_click_action — иначе клики невидимы."""
+    """Press an element via the application's action while SHOWING the agent cursor at the target (rect in screen
+    coords). All GUI steps of scripts (crew, replywatch) go through this, not bare ax.do_click_action, or the
+    clicks would be invisible."""
     if rect:
         ghost(act, int(rect[0] + rect[2] / 2), int(rect[1] + rect[3] / 2), rect=rect)
     live.acted()
@@ -330,14 +331,14 @@ def key_last(combo):
 
 def hand(cmd):
     if not hands.hand_ready():
-        raise RuntimeError("плагин akari-hand не загружен и не собрался (см. ~/Projects/akari/hand)")
+        raise RuntimeError("akari-hand plugin is not loaded and failed to build (see ~/Projects/akari/hand)")
     if not cmd.startswith("where "):
         check_stop()
     live.acted()
     return hands._hand(cmd)
 
 
-# ---------------- инструменты ----------------
+# ---------------- tools ----------------
 def t_screenshot(a):
     m = pick(a.get("monitor"))
     k = m["w"] / VIEW_W
@@ -345,10 +346,10 @@ def t_screenshot(a):
     STATE["mon"] = m
     img = subprocess.run(["grim", "-o", m["name"], "-s", f"{1 / k:.4f}", "-t", "jpeg", "-q", "75", "-"],
                          capture_output=True, timeout=10, check=True).stdout
-    ghost("look", rect=(m["x"], m["y"], m["w"], m["h"]))      # уже после снимка — заливка в кадр не попадёт
+    ghost("look", rect=(m["x"], m["y"], m["w"], m["h"]))      # after the capture, so the highlight is not in the image
     others = ", ".join(x["name"] for x in monitors() if x["name"] != m["name"])
-    note = (f"Монитор {m['name']}, снимок {VIEW_W}×{round(m['h'] / k)}; координаты инструментов — в пикселях этого снимка."
-            + (f" Другие мониторы: {others} (screenshot monitor=…)." if others else ""))
+    note = (f"Monitor {m['name']}, screenshot {VIEW_W}×{round(m['h'] / k)}; tool coordinates are pixels of this screenshot."
+            + (f" Other monitors: {others} (screenshot monitor=…)." if others else ""))
     return [{"type": "image", "data": base64.b64encode(img).decode(), "mimeType": "image/jpeg"},
             {"type": "text", "text": note}]
 
@@ -360,7 +361,7 @@ def t_zoom(a):
                          capture_output=True, timeout=10, check=True).stdout
     ghost("look", rect=(min(X1, X2), min(Y1, Y2), abs(X2 - X1), abs(Y2 - Y1)))
     return [{"type": "image", "data": base64.b64encode(img).decode(), "mimeType": "image/png"},
-            {"type": "text", "text": "Фрагмент в полном разрешении; координаты для кликов — по-прежнему в пикселях снимка."}]
+            {"type": "text", "text": "Region at full resolution; click coordinates are still pixels of the screenshot."}]
 
 
 def t_windows(a):
@@ -374,9 +375,9 @@ def t_windows(a):
         if not c.get("mapped") or c["workspace"].get("id") not in ws:
             continue
         x, y = to_view(*c["at"])
-        rows.append(f"{c['class']} — «{c['title'][:70]}»: x={x} y={y} w={round(c['size'][0] / m['k'])} "
+        rows.append(f"{c['class']} — \"{c['title'][:70]}\": x={x} y={y} w={round(c['size'][0] / m['k'])} "
                     f"h={round(c['size'][1] / m['k'])}")
-    return [{"type": "text", "text": "\n".join(rows) or "окон нет"}]
+    return [{"type": "text", "text": "\n".join(rows) or "no windows"}]
 
 
 def t_click(a):
@@ -411,7 +412,7 @@ def t_key(a):
     combo = a["combo"].strip()
     low = combo.lower().replace(" ", "")
     if any(s in low.split("+") for s in ("super", "win", "meta", "logo", "cmd")):
-        raise ValueError("Super-сочетания — горячие клавиши Hyprland, окну их не послать")
+        raise ValueError("Super combinations are Hyprland hotkeys and cannot be sent to a window")
     out = ""
     ghost("key")
     for _ in range(max(1, min(50, int(a.get("repeat", 1))))):
@@ -423,7 +424,7 @@ def t_type(a):
     text = a["text"]
     ghost("type", text="•" * min(len(text), 24) if a.get("_mask") else text)
     if "\n" in text:
-        # Enter посреди текста отправил бы сообщение — строки печатаются по одной через Shift+Enter
+        # Enter in the middle of the text would send the message, so lines are typed one by one with Shift+Enter
         parts = text.split("\n")
         for i, p in enumerate(parts):
             if p:
@@ -440,8 +441,8 @@ def t_where(a):
     return [{"type": "text", "text": hand(f"where {X} {Y}")}]
 
 
-# ---------------- дерево доступности: кнопки и поля без снимка ----------------
-REFS = {"n": 0, "map": {}}     # "e12" -> {"a": Accessible, "addr": окно, "rect": (X, Y, w, h) экранные}
+# ---------------- accessibility tree: buttons and fields without a screenshot ----------------
+REFS = {"n": 0, "map": {}}     # "e12" -> {"a": Accessible, "addr": window, "rect": (X, Y, w, h) screen coords}
 
 
 def _ensure_mon():
@@ -453,7 +454,7 @@ def _ensure_mon():
 
 
 def _shown(c):
-    """Окно на видимом рабочем столе. Поле visible у клиента Hyprland врёт для скрытых special-воркспейсов."""
+    """Window is on a visible workspace. The Hyprland client `visible` field is wrong for hidden special workspaces."""
     names = set()
     for m in hands._hypr("monitors") or []:
         names.add((m.get("activeWorkspace") or {}).get("name"))
@@ -472,18 +473,18 @@ def _pick_client(a):
         hit = [c for c in clients if _shown(c) and c["at"][0] <= X < c["at"][0] + c["size"][0]
                and c["at"][1] <= Y < c["at"][1] + c["size"][1]]
         if not hit:
-            raise ValueError("в этой точке нет окна")
+            raise ValueError("no window at this point")
         return min(hit, key=lambda c: c.get("focusHistoryID", 99))
     q = (a.get("window") or "").strip().lower()
     if not q or q == "focus":
         act = hands._hypr("activewindow") or {}
         c = next((c for c in clients if c["address"] == act.get("address")), None)
         if not c:
-            raise ValueError("нет окна в фокусе; укажи window")
+            raise ValueError("no focused window; pass window")
         return c
     hit = [c for c in clients if q in c["class"].lower() or q in c["title"].lower()]
     if not hit:
-        raise ValueError("нет окна «%s»; есть: %s" % (q, "; ".join(f"{c['class']} «{c['title'][:40]}»" for c in clients)))
+        raise ValueError("no window \"%s\"; available: %s" % (q, "; ".join(f"{c['class']} \"{c['title'][:40]}\"" for c in clients)))
     hit.sort(key=lambda c: (not _shown(c), c.get("focusHistoryID", 99)))
     return hit[0]
 
@@ -497,19 +498,19 @@ def _origin(c):
 
 
 def _mon_for(c):
-    """Координаты дерева — в кадре монитора окна: если последний снимок был с другого монитора, кадр переключается."""
+    """Tree coordinates are in the frame of the window's monitor: if the last screenshot was of another monitor, the frame switches."""
     m = _ensure_mon()
     name = next((x["name"] for x in hands._hypr("monitors") or [] if x.get("id") == c.get("monitor")), None)
     if name and name != m["name"]:
         m = pick(name)
         m["k"] = m["w"] / VIEW_W
         STATE["mon"] = m
-        return m, f" Кадр координат переключён на монитор {name} (как после screenshot monitor={name})."
+        return m, f" Coordinate frame switched to monitor {name} (as after screenshot monitor={name})."
     return m, ""
 
 
-SCAN_MAX = 160                                  # пятен сканирования за один ax_tree
-_KINDS = (                                       # тип элемента для волны сканирования (А+Б, 10.12)
+SCAN_MAX = 160                                  # scan highlight spots per ax_tree call
+_KINDS = (                                       # element kind for the scan highlight wave
     ("field", {"entry", "password text", "combo box", "spin button", "editbar", "text"}),
     ("check", {"check box", "radio button", "switch", "toggle button", "toggle", "check menu item", "radio menu item"}),
     ("button", {"push button", "button", "link", "menu item", "split button", "push button menu", "menu"}),
@@ -533,26 +534,26 @@ def t_ax_tree(a):
     m, mnote = _mon_for(c)
     just = ax.ensure_on()
     root, toolkit = live.root(c)
-    head = f"{c['class']} «{c['title'][:60]}»"
+    head = f"{c['class']} \"{c['title'][:60]}\""
     if root is None:
         ghost("read", rect=_origin(c))
-        tip = (" Electron/Chromium без флага --force-renderer-accessibility дерево не отдают." if toolkit == "Chromium" or
+        tip = (" Electron/Chromium do not expose a tree without the --force-renderer-accessibility flag." if toolkit == "Chromium" or
                c["class"].lower() in ("claude", "antigravity", "code", "discord", "obsidian") else "")
         if just:
-            tip += " Доступность только что включена — приложения, запущенные до этого, могут не появиться до перезапуска."
-        return [{"type": "text", "text": f"{head}: дерева доступности нет.{tip} Сделай screenshot."}]
+            tip += " Accessibility was just turned on: applications started before that may not appear until restarted."
+        return [{"type": "text", "text": f"{head}: no accessibility tree.{tip} Take a screenshot."}]
     lines, nodes, st = live.walk(c, root, toolkit, _origin(c), interactive=not a.get("all"), query=a.get("query"),
                                max_lines=max(20, min(600, int(a.get("max_lines", 200)))),
                                max_depth=max(1, min(60, int(a.get("depth", 40)))), want_acts=bool(a.get("all")))
     ox, oy, ow, oh = _origin(c)
-    seen, items = set(), []                       # что прочитано — по пятну на элемент, сверху вниз (вариант А, 10.12)
+    seen, items = set(), []                       # what was read: one highlight spot per element, top to bottom
     for _d, _i, role, _n, _t, _v, states, _a, rect in lines:
         x, y, w, h = (int(v) for v in rect)
         if w >= 4 and h >= 4 and w * h < ow * oh * 0.5 and (x, y, w, h) not in seen:
             seen.add((x, y, w, h))
             items.append((x, y, w, h, _kind(role, states)))
-    # пятен не больше SCAN_MAX: сперва поля, кнопки, переключатели и строки, текст — на оставшиеся места
-    # (раньше брались первые 64 сверху — поле ввода и кнопки внизу окна не подсвечивались, 10.12)
+    # at most SCAN_MAX spots: fields, buttons, toggles and rows first, text fills the remaining slots
+    # (taking just the first ones from the top left input fields and buttons at the bottom of the window unlit)
     rank = {"field": 0, "button": 0, "check": 0, "list": 1, "text": 2}
     items = sorted(items, key=lambda r: (rank.get(r[4], 2), r[1], r[0]))[:SCAN_MAX]
     items.sort(key=lambda r: (r[1], r[0]))
@@ -576,52 +577,53 @@ def t_ax_tree(a):
         if acts and a.get("all"):
             s += " {" + ", ".join(acts[:4]) + "}"
         out.append(s)
-    if len(REFS["map"]) > 6000:                      # старые ссылки выбрасываем
+    if len(REFS["map"]) > 6000:                      # drop old refs
         for k in list(REFS["map"])[:len(REFS["map"]) - 4000]:
             del REFS["map"][k]
-    note = (f"{head} [{toolkit}]: {len(out)} элементов, " +
-            ("из памяти — событий в окне не было, 0 мс." if st.get("cached") else f"обход {st['visited']} узлов за {st['ms']} мс."))
+    note = (f"{head} [{toolkit}]: {len(out)} elements, " +
+            ("from cache (no events in the window), 0 ms." if st.get("cached") else f"walked {st['visited']} nodes in {st['ms']} ms."))
     if st["cut"]:
-        note += f" {st['cut']} — сузь через query или depth."
+        note += f" {st['cut']}; narrow it down with query or depth."
     if not out or (st["interactive"] == 0 and not a.get("query")):
-        note += " Интерактивных элементов не видно — у этого приложения дерево пустое (так бывает у Electron/Chromium " \
-                "и самописных виджетов); сделай screenshot."
-    note += mnote + " @x,y — центр в пикселях снимка. Действие: ax_act ref=…"
+        note += " No interactive elements visible: this application's tree is empty (happens with Electron/Chromium " \
+                "and custom-drawn widgets); take a screenshot."
+    note += mnote + " @x,y is the centre in screenshot pixels. Act with: ax_act ref=…"
     return [{"type": "text", "text": note + "\n" + "\n".join(out)}]
 
 
 def _ref(a):
     r = REFS["map"].get(str(a.get("ref", "")).strip().lstrip("[").rstrip("]"))
     if not r:
-        raise ValueError("нет такого ref — сначала ax_tree (ссылки живут до следующих обходов)")
+        raise ValueError("no such ref; run ax_tree first (refs live until later walks replace them)")
     if not ax.alive(r["a"]):
-        raise ValueError("элемент исчез из окна — обнови ax_tree")
+        raise ValueError("element is gone from the window; refresh ax_tree")
     c = _client_by_addr(r["addr"])
     if not c:
-        raise ValueError("окно закрыто")
+        raise ValueError("window is closed")
     return r, c
 
 
 def _mouse_click(r, c):
     if not _shown(c):
-        raise ValueError("через доступность не вышло, а окно не на видимом рабочем столе — мышью второго курсора нельзя")
+        raise ValueError("accessibility action failed and the window is not on a visible workspace, so the second cursor cannot click it")
     pt = ax.fresh_rect(r["a"], _origin(c), r.get("k", 1.0)) or (r["rect"][0] + r["rect"][2] / 2, r["rect"][1] + r["rect"][3] / 2)
     X, Y = int(round(pt[0])), int(round(pt[1]))
-    # клик мышью попадёт в то, что под точкой: убедиться, что там это самое окно, а не перекрывающее
+    # a mouse click hits whatever is under the point: make sure it is this window and not one covering it
     under = hand(f"where {X} {Y}")
     if not under.startswith("window ") or c["class"] not in under:
-        raise ValueError(f"элемент перекрыт или за краем окна (под точкой: {under[:80]}) — кликнуть мышью нельзя")
+        raise ValueError(f"element is covered or outside the window (under the point: {under[:80]}); cannot click it with the mouse")
     ghost("click", X, Y)
     return hand(f"click {X} {Y} left 1"), (X, Y)
 
 
-# ---------------- пауза перед необратимым (как у Skydive): отправить, удалить, оплатить ----------------
+# ---------------- pause before irreversible actions (as in Skydive): send, delete, pay ----------------
+# The Russian alternatives match button labels of Russian-localised apps; keep them.
 import re as _re
 IRREVERSIBLE = _re.compile(r"^(send|send message|send now|submit|post|publish|delete|delete forever|delete permanently|"
                            r"empty trash|pay|pay now|buy|buy now|place order|confirm|confirm payment|transfer|"
                            r"отправить|отправить сообщение|опубликовать|удалить|удалить навсегда|очистить корзину|"
                            r"оплатить|купить|заказать|оформить заказ|подтвердить|перевести)\b", _re.I)
-AGENT_WINDOWS = ("com.anthropic.claude", "claude", "antigravity")      # переписка агентов роя — без паузы
+AGENT_WINDOWS = ("com.anthropic.claude", "claude", "antigravity")      # messages between swarm agents: no pause
 REVIEW_FILE = os.path.expanduser("~/.config/hand/review")
 
 
@@ -633,7 +635,7 @@ def review_secs():
 
 
 def review(what, X=None, Y=None, rect=None):
-    """Перед необратимым — видимая пауза с обратным отсчётом на плашке курсора; Super+Esc за это время отменяет."""
+    """Before an irreversible action: a visible countdown on the cursor label; Super+Esc during it cancels."""
     secs = review_secs()
     if secs <= 0:
         return
@@ -683,45 +685,45 @@ def t_ax_act(a):
             show("press")
             done = ax.do_click_action(el)
             if done:
-                return [{"type": "text", "text": f"ok — действие приложения «{done}» (без мыши)"}]
+                return [{"type": "text", "text": f"ok — application action \"{done}\" (no mouse)"}]
         res, (X, Y) = _mouse_click(r, c)
         x, y = to_view(X, Y)
-        return [{"type": "text", "text": f"ok — клик вторым курсором в @{x},{y}: {res}"}]
+        return [{"type": "text", "text": f"ok — second-cursor click at @{x},{y}: {res}"}]
     if act == "focus":
         show("focus")
         if ax.grab_focus(el):
-            return [{"type": "text", "text": "ok — фокус внутри окна на элементе"}]
-        raise RuntimeError("приложение не дало фокус; попробуй action=click")
+            return [{"type": "text", "text": "ok — element focused inside the window"}]
+        raise RuntimeError("application refused focus; try action=click")
     if act in ("set", "append"):
         text = a.get("text")
         if text is None:
-            raise ValueError("нужен text")
+            raise ValueError("text is required")
         if a.get("via") != "mouse":
             secret = ax.is_secret(el)
             show("fill", "•" * min(len(text), 24) if secret else text)
             if ax.set_text(el, text, append=(act == "append")):
-                return [{"type": "text", "text": "ok — текст записан через доступность (проверено чтением)"}]
-        # поле не принимает EditableText — щёлкнуть в него и набрать клавишами второго курсора
+                return [{"type": "text", "text": "ok — text written via accessibility (verified by reading back)"}]
+        # the field does not accept EditableText: click into it and type with the second cursor's keyboard
         _mouse_click(r, c)
         if act == "set":
             hand("key @last ctrl+a")
         t_type({"text": text, "to": "last", "_mask": ax.is_secret(el)})
-        return [{"type": "text", "text": "ok — поле не принимает текст напрямую: клик в поле и набор с клавиатуры"}]
+        return [{"type": "text", "text": "ok — field does not accept text directly: clicked into it and typed"}]
     show("press")
-    return [{"type": "text", "text": f"ok — «{ax.do_named_action(el, act)}»"}]
+    return [{"type": "text", "text": f"ok — \"{ax.do_named_action(el, act)}\""}]
 
 
 XY = {"x": {"type": "number"}, "y": {"type": "number"}}
 TO = {"type": "string", "enum": ["last", "focus"],
-      "description": "last (по умолчанию) — окну последнего click этого же агента; focus — окну, где сейчас фокус пользователя"}
+      "description": "last (default): the window of this agent's last click; focus: the window that currently has the user's focus"}
 
 def t_ax_do(a):
-    """Найти элемент по имени/роли и сразу действовать — без отдельного ax_tree."""
+    """Find an element by name/role and act on it right away, without a separate ax_tree."""
     c = _pick_client(a)
     ax.ensure_on()
     root, _tk = live.root(c)
     if root is None:
-        raise ValueError("у окна нет дерева доступности")
+        raise ValueError("window has no accessibility tree")
     q = a["query"].strip()
     lines, nodes, _st = live.walk(c, root, _tk, _origin(c), interactive=not a.get("all"), query=q, max_lines=400,
                                   max_nodes=25000, time_limit=15)
@@ -729,21 +731,21 @@ def t_ax_do(a):
     exact = [l for l in lines if (l[3] == q or l[3].startswith(q + ",")) and (not role or l[2] == role)]
     hits = exact or [l for l in lines if not role or l[2] == role]
     if not hits:
-        raise ValueError(f"нет элемента «{q}»" + (f" с ролью {role}" if role else ""))
+        raise ValueError(f"no element \"{q}\"" + (f" with role {role}" if role else ""))
     nth = int(a.get("nth", 0))
     if nth >= len(hits):
-        raise ValueError(f"нашлось {len(hits)}: " + "; ".join(f"{l[2]} «{l[3][:40]}»" for l in hits[:10]))
+        raise ValueError(f"found {len(hits)}: " + "; ".join(f"{l[2]} \"{l[3][:40]}\"" for l in hits[:10]))
     d, i, r, name, text, val, sts, acts, rect = hits[nth]
     REFS["n"] += 1
     ref = f"d{REFS['n']}"
     REFS["map"][ref] = {"a": nodes[i][0], "addr": c["address"], "rect": rect, "k": nodes[i][4]}
     res = t_ax_act({"ref": ref, "action": a.get("action", "click"), "text": a.get("text"), "via": a.get("via")})
-    more = f" (ещё {len(hits) - 1} похожих, nth)" if len(hits) > 1 else ""
-    return [{"type": "text", "text": f"{r} «{name[:60]}»{more}: " + res[0]["text"]}]
+    more = f" ({len(hits) - 1} more similar, see nth)" if len(hits) > 1 else ""
+    return [{"type": "text", "text": f"{r} \"{name[:60]}\"{more}: " + res[0]["text"]}]
 
 
 def t_wait(a):
-    """Ждать событие в окне (дерево доступности) или файл — без снимков."""
+    """Wait for an event in a window (accessibility tree) or for a file, without screenshots."""
     import watch
     timeout = max(5, min(570, float(a.get("timeout", 300))))
     quiet = max(1, float(a.get("quiet", 6)))
@@ -761,23 +763,23 @@ def t_wait(a):
         ghost("read", rect=_origin(c))
     ok, msg = watch.wait_window(get, _origin, until=a.get("until", "reply"), query=a.get("query"),
                                 quiet=quiet, timeout=timeout, on_start=start)
-    head = f"{c0['class']} «{c0['title'][:50]}»: "
+    head = f"{c0['class']} \"{c0['title'][:50]}\": "
     return [{"type": "text", "text": head + ("ok\n" if ok else "") + msg}]
 
 
 def _hand_fns(c):
-    """Функции руки для send.py: клик с проверкой, что под точкой это окно; клавиши и набор — окну этого клика."""
-    at = {"pt": None}                        # набор и клавиши — окну в точке своего клика (@X,Y), не «последнему клику»:
-                                             # @last общий у всех агентов роя
+    """Hand functions for send.py: a click that checks this window is under the point; keys and typing go to that click's window."""
+    at = {"pt": None}                        # typing and keys go to the window at our own click point (@X,Y), not "last click":
+                                             # @last is shared by all agents of the swarm
     def tgt():
         return "@%d,%d " % at["pt"] if at["pt"] else "@last "
 
     def click(X, Y):
         if not _shown(c):
-            raise ValueError("окно не на видимом рабочем столе — кликнуть в поле нельзя")
+            raise ValueError("window is not on a visible workspace; cannot click into the field")
         under = hand(f"where {X} {Y}")
         if not under.startswith("window ") or c["class"] not in under:
-            raise ValueError(f"поле перекрыто (под точкой: {under[:80]})")
+            raise ValueError(f"field is covered (under the point: {under[:80]})")
         ghost("click", X, Y)
         at["pt"] = (X, Y)
         with kb_lock(str(c.get("class", "")).lower() in FRAGILE):
@@ -788,17 +790,18 @@ def _hand_fns(c):
         return hand("key " + tgt() + combo)
 
     def type_(text, check=None):
-        """Набор на глазах, по буквам (~30 зн/с; HAND_TYPE=words — по словам). Текст виден в самом поле.
-        Рой (10.12): агенты печатают независимо. Клавиатура второй руки на время каждой буквы отдаётся окну в точке
-        своего клика; но окно Claude Desktop, если после нашего клика кто-то кликнул в другом окне, теряет фокус поля
-        и буквы пропадают (Antigravity — нет). Поэтому check() — текущий текст поля без пробелов: каждые ~8 букв
-        сверяем, дошли ли; не дошли — снова клик в своё поле (виден курсором) и допечатываем с потерянного места."""
+        """Visible typing, letter by letter (~30 chars/s; HAND_TYPE=words types word by word). The text shows up in
+        the field itself. Swarm: agents type independently. For each letter the second hand's keyboard is given to
+        the window at our click point; but Claude Desktop loses field focus if someone clicked in another window
+        after our click, and letters get lost (Antigravity does not). So check() returns the field's current text
+        without spaces: every ~8 letters we verify they arrived; if not, click our field again (visibly) and resume
+        from where letters were lost."""
         import re as _re
         mode = os.environ.get("HAND_TYPE", "chars")
         units = list(text) if mode == "chars" else (_re.findall(r"\S+\s*|\s+", text) or [text])
         rate = 30.0 if mode == "chars" else 6.0
         dt = min(1.0 / rate, 12.0 / max(1, len(units)))
-        group = 1 if dt >= 0.025 else int(0.025 / dt) + 1      # не чаще ~40 вызовов в секунду
+        group = 1 if dt >= 0.025 else int(0.025 / dt) + 1      # at most ~40 calls per second
         flat = lambda u: _re.sub(r"\s+", "", u)
         with kb_lock(str(c.get("class", "")).lower() in FRAGILE):
             return _typing(units, group, dt, flat, check)
@@ -822,7 +825,7 @@ def _hand_fns(c):
                 since = 0
                 want = len(flat("".join(units[:k])))
                 landed = len(check()) - len(base)
-                for pause in (0.25, 0.5, 1.0):                     # дерево доступности отстаёт — перепроверить
+                for pause in (0.25, 0.5, 1.0):                     # the accessibility tree lags: check again
                     if landed >= want:
                         break
                     time.sleep(pause)
@@ -833,15 +836,15 @@ def _hand_fns(c):
                     good = k
                     continue
                 if fixes >= 4 or not at["pt"]:
-                    return "error: буквы не доходят до поля (фокус уходит)"
+                    return "error: letters are not reaching the field (focus keeps moving away)"
                 fixes += 1
-                n, j = 0, 0                                   # первый недошедший кусок
-                while j < k and n < landed:                   # не перескакивать пробелы после дошедшей буквы
+                n, j = 0, 0                                   # first chunk that did not arrive
+                while j < k and n < landed:                   # don't skip spaces after the last letter that arrived
                     n += len(flat(units[j]))
                     j += 1
-                click(*at["pt"])                              # вернуть фокус полю — видимым кликом
+                click(*at["pt"])                              # give focus back to the field with a visible click
                 time.sleep(0.15)
-                hand("key " + tgt() + "ctrl+End")             # клик ставит каретку посреди текста — в конец
+                hand("key " + tgt() + "ctrl+End")             # the click puts the caret mid-text: move it to the end
                 time.sleep(0.05)
                 k = j
         return out
@@ -849,13 +852,13 @@ def _hand_fns(c):
 
 
 def t_send(a):
-    """Отправить текст в чат окна: найти поле, набрать, проверить, Enter, проверить уход; по желанию ждать ответ."""
+    """Send text into a window's chat: find the field, type, verify, Enter, verify it went out; optionally wait for a reply."""
     import send, watch
     c = _pick_client(a)
     ax.ensure_on()
     click, key0, type_ = _hand_fns(c)
 
-    def key(combo):                     # Enter в чате человека = отправка сообщения: сначала пауза
+    def key(combo):                     # Enter in a human's chat sends a message: pause first
         if combo.strip().lower() in ("return", "enter", "kp_enter") and \
                 str(c.get("class", "")).lower() not in AGENT_WINDOWS and a.get("enter", True):
             review("send")
@@ -863,24 +866,24 @@ def t_send(a):
     with window_lock(c):
         ok, msg = send.send(c, _origin(c), a["text"], click=click, key=key, type_=type_, query=a.get("field"),
                             clear=a.get("clear", True), enter=a.get("enter", True))
-    head = f"{c['class']} «{c['title'][:50]}»: "
+    head = f"{c['class']} \"{c['title'][:50]}\": "
     if not ok or not a.get("wait"):
-        return [{"type": "text", "text": head + ("ok — " if ok else "НЕ ОТПРАВЛЕНО: ") + msg}]
-    time.sleep(1.5)                     # своё сообщение должно попасть в исходный снимок ожидания
+        return [{"type": "text", "text": head + ("ok — " if ok else "NOT SENT: ") + msg}]
+    time.sleep(1.5)                     # our own message must be in the wait's initial snapshot
     addr = c["address"]
     timeout = max(5, min(560, float(a.get("timeout", 300))))
     ok2, got = watch.wait_window(lambda: _client_by_addr(addr) or c, _origin, until="reply",
                                  quiet=max(1, float(a.get("quiet", 6))), timeout=timeout,
                                  on_start=lambda cc: ghost("read", rect=_origin(cc)))
-    return [{"type": "text", "text": head + "ok — " + msg + "\n--- ответ" + ("" if ok2 else " (не дождался)") + ":\n" + got}]
+    return [{"type": "text", "text": head + "ok — " + msg + "\n--- reply" + ("" if ok2 else " (timed out)") + ":\n" + got}]
 
 
 def t_mark(a):
-    """Пометка репетитора поверх экрана (tutor-mark): клики проходят насквозь, фокус не берётся."""
+    """Tutor annotation on top of the screen (tutor-mark): clicks pass through, focus is not taken."""
     kind = a.get("kind", "rect")
     if kind == "clear":
         subprocess.run(["tutor-mark", "clear"], check=True, timeout=10)
-        return [{"type": "text", "text": "пометки убраны"}]
+        return [{"type": "text", "text": "annotations cleared"}]
     X, Y = to_screen(a["x"], a["y"])
     if kind == "arrow":
         X2, Y2 = to_screen(a["x2"], a["y2"])
@@ -904,16 +907,16 @@ def t_mark(a):
         cmd.append("--only")
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
     if r.returncode:
-        raise RuntimeError(r.stderr.strip() or "tutor-mark не сработал")
-    return [{"type": "text", "text": f"пометка {kind} на экране (id {r.stdout.strip()}), гаснет через {a.get('seconds', 15)} с"}]
+        raise RuntimeError(r.stderr.strip() or "tutor-mark failed")
+    return [{"type": "text", "text": f"{kind} annotation on screen (id {r.stdout.strip()}), fades in {a.get('seconds', 15)} s"}]
 
 
-# ---------------- «как Skydive»: несколько шагов за один ход и результат сразу после действия ----------------
+# ---------------- "like Skydive": several steps per turn, and the result right after the action ----------------
 ACTING = ("click", "drag", "scroll", "key", "type", "ax_act", "ax_do", "batch")
 
 
 def _observe_client(name, a):
-    """Окно, за которым смотреть после действия: observe="zen" — по имени; true — окно цели действия."""
+    """Window to watch after the action: observe="zen" picks by name; true picks the action's target window."""
     if isinstance(name, str) and name.strip() and name.strip().lower() not in ("true", "1"):
         return _pick_client({"window": name})
     if a.get("ref"):
@@ -937,8 +940,8 @@ def _observe_client(name, a):
 
 
 def observed(fn, a):
-    """Выполнить действие и вернуть вместе с ответом, что изменилось в окне, когда оно затихло (вместо второго
-    вызова ax_tree/screenshot для проверки)."""
+    """Run the action and return, along with its result, what changed in the window once it went quiet (instead of
+    a second ax_tree/screenshot call to verify)."""
     import watch
     c = _observe_client(a.get("observe"), a)
     addr = c["address"]
@@ -947,15 +950,15 @@ def observed(fn, a):
     t = time.time()
     seen = watch.settle(lambda: _client_by_addr(addr), _origin, base,
                         max_wait=max(0.5, min(10.0, float(a.get("settle", 3)))))
-    out = list(out) + [{"type": "text", "text": f"--- после ({c['class']}, {time.time() - t:.1f} с): {seen}"}]
+    out = list(out) + [{"type": "text", "text": f"--- after ({c['class']}, {time.time() - t:.1f} s): {seen}"}]
     return out
 
 
 def t_batch(a):
-    """Несколько действий подряд за один вызов — без круга «модель → инструмент → модель» на каждом шаге."""
+    """Several actions in a row in one call, without a model → tool → model round trip per step."""
     steps = a.get("steps") or []
     if not steps:
-        raise ValueError("нужен steps: [{tool, args}, …]")
+        raise ValueError("steps is required: [{tool, args}, …]")
     prev = STATE.get("speed")
     if a.get("speed"):
         if a["speed"] not in SPEEDS:
@@ -976,121 +979,121 @@ def t_batch(a):
                 texts.append(f"{i}. pause")
                 continue
             if name in ("batch", None) or name not in TOOLS:
-                texts.append(f"{i}. {name}: нет такого инструмента — остановлено")
+                texts.append(f"{i}. {name}: no such tool, stopped")
                 break
             ts = time.time()
             try:
                 fn = TOOLS[name][0]
                 res = observed(fn, args) if args.get("observe") and name in ACTING else fn(args)
             except Exception as e:  # noqa: BLE001
-                texts.append(f"{i}. {name}: ОШИБКА {e}")
+                texts.append(f"{i}. {name}: ERROR {e}")
                 if isinstance(e, Stopped) or not a.get("keep_going"):
-                    texts.append(f"остановлено на шаге {i} из {len(steps)}")
+                    texts.append(f"stopped at step {i} of {len(steps)}")
                     break
                 continue
             for part in res:
                 if part.get("type") == "image":
                     out.append(part)
                 else:
-                    texts.append(f"{i}. {name} ({(time.time() - ts) * 1000:.0f} мс): {part.get('text', '')}")
+                    texts.append(f"{i}. {name} ({(time.time() - ts) * 1000:.0f} ms): {part.get('text', '')}")
     finally:
         STATE["speed"] = prev
-    texts.append(f"всего {time.time() - t0:.1f} с, темп {a.get('speed') or speed()}")
+    texts.append(f"total {time.time() - t0:.1f} s, speed {a.get('speed') or speed()}")
     return [{"type": "text", "text": "\n".join(texts)}] + out
 
 
 OBS = {"observe": {"type": ["boolean", "string"],
-                   "description": "после действия дождаться, пока окно затихнет, и вернуть, что в нём появилось/пропало "
-                                  "(true — окно цели, строка — имя окна). Заменяет отдельную проверку ax_tree/screenshot"},
-       "settle": {"type": "number", "description": "сколько максимум ждать затихания, с (по умолчанию 3)"}}
+                   "description": "after the action, wait for the window to go quiet and return what appeared/disappeared "
+                                  "(true: the target window; a string: a window name). Replaces a separate ax_tree/screenshot check"},
+       "settle": {"type": "number", "description": "max seconds to wait for the window to go quiet (default 3)"}}
 
 TOOLS = {
-    "screenshot": (t_screenshot, "Снимок монитора (1280×720, ~0,5–1,2 тыс. токенов). Если ищешь кнопку/поле — дешевле и точнее ax_tree с query (~50 токенов); снимок — ради вида или когда дерева нет. Все координаты других инструментов — в пикселях последнего снимка.",
-                   {"monitor": {"type": "string", "description": "имя монитора (DP-1…); по умолчанию — в фокусе"}}, []),
-    "zoom": (t_zoom, "Фрагмент последнего снимка в полном разрешении (мелкий текст).",
+    "screenshot": (t_screenshot, "Screenshot of a monitor (1280×720, ~0.5–1.2k tokens). To find a button/field, ax_tree with query is cheaper and more precise (~50 tokens); take a screenshot for visual appearance or when there is no tree. All coordinates of other tools are pixels of the last screenshot.",
+                   {"monitor": {"type": "string", "description": "monitor name (DP-1…); default: the focused one"}}, []),
+    "zoom": (t_zoom, "Region of the last screenshot at full resolution (for small text).",
              {"x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"}},
              ["x1", "y1", "x2", "y2"]),
-    "windows": (t_windows, "Видимые окна с координатами в пикселях последнего снимка.", {}, []),
-    "mark": (t_mark, "Обвести место на экране пользователя для объяснения (репетитор): рамка rect / овал circle / стрелка arrow (x,y → x2,y2, подпись у хвоста) / точка point; clear — убрать все. Рисуется поверх всего от руки, гаснет сама; клики проходят насквозь, фокус и курсор не трогаются. Координаты — в пикселях последнего screenshot.",
+    "windows": (t_windows, "Visible windows with coordinates in pixels of the last screenshot.", {}, []),
+    "mark": (t_mark, "Mark a spot on the user's screen to explain something (tutor): box rect / ellipse circle / arrow (x,y → x2,y2, label at the tail) / dot point; clear removes all. Drawn hand-style on top of everything and fades by itself; clicks pass through, focus and cursor are untouched. Coordinates are pixels of the last screenshot.",
              {"kind": {"type": "string", "enum": ["rect", "circle", "arrow", "point", "clear"]},
               "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"},
               "x2": {"type": "number"}, "y2": {"type": "number"},
-              "label": {"type": "string", "description": "короткая подпись (2–4 слова)"},
-              "seconds": {"type": "number", "description": "через сколько погаснуть, по умолчанию 15; 0 — до clear"},
-              "n": {"type": "integer", "description": "номер шага в кружке"},
-              "icon": {"type": "string", "description": "Material Symbols (для стилей кроме claude)"},
-              "color": {"type": "string", "description": "#rrggbb или ключ схемы; по умолчанию clay"},
-              "only": {"type": "boolean", "description": "сначала убрать прежние пометки"}}, ["kind"]),
-    "where": (t_where, "Что под точкой (окно/панель) — без клика.", XY, ["x", "y"]),
-    "click": (t_click, "Клик в точке. Курсор пользователя не двигается, его окно не теряет фокус; клавиши дальше пойдут окну этого клика.",
+              "label": {"type": "string", "description": "short label (2–4 words)"},
+              "seconds": {"type": "number", "description": "seconds before it fades, default 15; 0 keeps it until clear"},
+              "n": {"type": "integer", "description": "step number shown in a circle"},
+              "icon": {"type": "string", "description": "Material Symbols icon (for styles other than claude)"},
+              "color": {"type": "string", "description": "#rrggbb or a scheme key; default clay"},
+              "only": {"type": "boolean", "description": "clear previous annotations first"}}, ["kind"]),
+    "where": (t_where, "What is under the point (window/panel), without clicking.", XY, ["x", "y"]),
+    "click": (t_click, "Click at a point. The user's cursor does not move and their window keeps focus; subsequent keys go to the window of this click.",
               {**XY, "button": {"type": "string", "enum": ["left", "right", "middle"]},
-               "count": {"type": "integer", "description": "2 — двойной клик"}, **OBS}, ["x", "y"]),
-    "drag": (t_drag, "Перетаскивание с зажатой кнопкой.",
+               "count": {"type": "integer", "description": "2 for a double click"}, **OBS}, ["x", "y"]),
+    "drag": (t_drag, "Drag with the button held down.",
              {"x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"},
               "button": {"type": "string", "enum": ["left", "right", "middle"]}, **OBS}, ["x1", "y1", "x2", "y2"]),
-    "scroll": (t_scroll, "Прокрутка колесом в точке: dy>0 — вниз, dx>0 — вправо (щелчки).",
+    "scroll": (t_scroll, "Scroll the wheel at a point: dy>0 down, dx>0 right (in wheel clicks).",
                {**XY, "dy": {"type": "integer"}, "dx": {"type": "integer"}, **OBS}, ["x", "y"]),
-    "ax_tree": (t_ax_tree, "Дерево элементов окна через службу доступности (AT-SPI) — БЕЗ снимка экрана, дешевле screenshot. "
-                           "Кнопки, поля, пункты меню, вкладки: роль, «имя», = значение, @x,y центр в пикселях снимка, размер, "
-                           "состояния, [ref] для ax_act. Работает с GTK, Qt (Telegram), Firefox/Zen, LibreOffice; Electron/Chromium "
-                           "(Claude, Antigravity, Zen, VS Code) — тоже: проверено 10.12, сотни элементов. Всегда с query: без него окно Electron — 10–13 тыс. знаков, дороже снимка. По умолчанию окно в фокусе пользователя и только интерактивные элементы.",
-                {"window": {"type": "string", "description": "часть класса или заголовка окна (zen, telegram…); пусто — окно в фокусе"},
-                 **{k: {"type": "number", "description": "или окно под точкой снимка"} for k in ("x", "y")},
-                 "query": {"type": "string", "description": "искать элементы, где роль/имя/текст содержит строку"},
-                 "all": {"type": "boolean", "description": "все видимые элементы, не только интерактивные (текст, заголовки)"},
-                 "depth": {"type": "integer"}, "max_lines": {"type": "integer", "description": "по умолчанию 200"}}, []),
-    "ax_act": (t_ax_act, "Действие над элементом из ax_tree по ref. click — действием самого приложения (без мыши), а если его нет — "
-                         "кликом второго курсора в центр элемента; set/append — записать текст в поле (EditableText, иначе клик + набор); "
-                         "focus — фокус внутри окна; любое другое имя — действие AT-SPI элемента (видно в ax_tree all=true). "
-                         "Курсор и фокус пользователя не трогаются.",
-               {"ref": {"type": "string"}, "action": {"type": "string", "description": "click (по умолчанию) | set | append | focus | имя действия"},
+    "ax_tree": (t_ax_tree, "Element tree of a window via the accessibility service (AT-SPI), WITHOUT a screenshot and cheaper than one. "
+                           "Buttons, fields, menu items, tabs: role, «name», = value, @x,y centre in screenshot pixels, size, "
+                           "states, [ref] for ax_act. Works with GTK, Qt (Telegram), Firefox/Zen, LibreOffice, and also Electron/Chromium "
+                           "(Claude, Antigravity, VS Code) with hundreds of elements. Always pass query: without it an Electron window is 10–13k characters, more than a screenshot. Default: the user's focused window, interactive elements only.",
+                {"window": {"type": "string", "description": "part of the window class or title (zen, telegram…); empty: the focused window"},
+                 **{k: {"type": "number", "description": "or the window under this screenshot point"} for k in ("x", "y")},
+                 "query": {"type": "string", "description": "find elements whose role/name/text contains this string"},
+                 "all": {"type": "boolean", "description": "all visible elements, not only interactive ones (text, headings)"},
+                 "depth": {"type": "integer"}, "max_lines": {"type": "integer", "description": "default 200"}}, []),
+    "ax_act": (t_ax_act, "Act on an element from ax_tree by ref. click uses the application's own action (no mouse), or, if there is none, "
+                         "a second-cursor click at the element's centre; set/append writes text into a field (EditableText, otherwise click + typing); "
+                         "focus focuses it inside the window; any other name runs that AT-SPI action of the element (listed by ax_tree all=true). "
+                         "The user's cursor and focus are untouched.",
+               {"ref": {"type": "string"}, "action": {"type": "string", "description": "click (default) | set | append | focus | action name"},
                 "text": {"type": "string"}, "via": {"type": "string", "enum": ["auto", "mouse"],
-                                                    "description": "mouse — сразу мышью/клавишами второго курсора"}, **OBS}, ["ref"]),
-    "key": (t_key, "Клавиша/сочетание: Return, Escape, ctrl+s, ctrl+shift+t, alt+F4, Tab, Page_Down… (имена xkb).",
+                                                    "description": "mouse: go straight to the second cursor's mouse/keyboard"}, **OBS}, ["ref"]),
+    "key": (t_key, "Key or combination: Return, Escape, ctrl+s, ctrl+shift+t, alt+F4, Tab, Page_Down… (xkb names).",
             {"combo": {"type": "string"}, "repeat": {"type": "integer"}, "to": TO, **OBS}, ["combo"]),
-    "type": (t_type, "Набрать текст (кириллица и латиница — по раскладкам; символов вне раскладок вроде «—» и эмодзи нет — будет ошибка). "
-                     "Перевод строки — Shift+Enter (newline=enter — обычный Enter).",
+    "type": (t_type, "Type text (Latin and Cyrillic via keyboard layouts; characters outside the layouts, such as «—» and emoji, cause an error). "
+                     "Newlines are typed as Shift+Enter (newline=enter uses plain Enter).",
              {"text": {"type": "string"}, "to": TO, "newline": {"type": "string", "enum": ["shift", "enter"]}, **OBS}, ["text"]),
-    "send": (t_send, "Отправить сообщение в чат любого окна (Claude, Antigravity, Telegram…) НАДЁЖНО: поле ввода ищется по дереву "
-                     "доступности, клик в него вторым курсором, очистка, набор (переводы строк — Shift+Enter; «» — … заменяются "
-                     "на \" - ...), ПРОВЕРКА чтением, что дошёл весь текст, Enter, проверка, что поле опустело. wait=true — сразу "
-                     "ждать ответ (как wait until=reply) и вернуть его текст. Чат должен быть открыт в окне.",
-             {"window": {"type": "string", "description": "часть класса или заголовка окна"},
+    "send": (t_send, "Send a message into the chat of any window (Claude, Antigravity, Telegram…) RELIABLY: the input field is found via the "
+                     "accessibility tree, clicked with the second cursor, cleared, typed into (newlines as Shift+Enter; «» — … become "
+                     "\" - ...), VERIFIED by reading that the whole text arrived, Enter, then verified that the field emptied. wait=true also "
+                     "waits for the reply (like wait until=reply) and returns its text. The chat must be open in the window.",
+             {"window": {"type": "string", "description": "part of the window class or title"},
               "text": {"type": "string"},
-              "field": {"type": "string", "description": "часть имени поля, если их несколько (Prompt, Message input, reply…)"},
-              "clear": {"type": "boolean", "description": "стереть, что было в поле (по умолчанию да)"},
-              "enter": {"type": "boolean", "description": "false — только набрать и проверить, не отправлять"},
-              "wait": {"type": "boolean", "description": "ждать ответ после отправки"},
+              "field": {"type": "string", "description": "part of the field name if there are several (Prompt, Message input, reply…)"},
+              "clear": {"type": "boolean", "description": "erase what was in the field (default true)"},
+              "enter": {"type": "boolean", "description": "false: only type and verify, do not send"},
+              "wait": {"type": "boolean", "description": "wait for the reply after sending"},
               "quiet": {"type": "number"}, "timeout": {"type": "number"}}, ["window", "text"]),
-    "ax_do": (t_ax_do, "Найти элемент по имени (и роли) и сразу выполнить действие — ax_tree + ax_act за один вызов, "
-                       "с видимым курсором. Точное имя приоритетнее частичного; nth — какой из одинаковых.",
-              {"window": {"type": "string"}, "query": {"type": "string", "description": "имя элемента или его часть"},
+    "ax_do": (t_ax_do, "Find an element by name (and role) and act on it right away: ax_tree + ax_act in one call, "
+                       "with the cursor visible. An exact name wins over a partial match; nth picks among identical ones.",
+              {"window": {"type": "string"}, "query": {"type": "string", "description": "element name or part of it"},
                "role": {"type": "string", "description": "push button, link, list item, combo box…"},
-               "action": {"type": "string", "description": "click (по умолчанию) | set | append | focus | имя действия"},
+               "action": {"type": "string", "description": "click (default) | set | append | focus | action name"},
                "text": {"type": "string"}, "nth": {"type": "integer"}, "all": {"type": "boolean"},
                "via": {"type": "string", "enum": ["auto", "mouse"]}, **OBS}, ["query"]),
-    "batch": (t_batch, "Несколько шагов за ОДИН вызов (как Skydive: без круга модель↔инструмент на каждом действии). "
-                       "steps — [{tool, args}] любых инструментов hand по порядку (ax_do, ax_act, click, type, key, scroll, "
-                       "drag, ax_tree, screenshot, wait…) и {tool:\"pause\", args:{ms}}; на первой ошибке стоп (keep_going — "
-                       "продолжать). Планируй цепочку наперёд: «ax_do поле set → key Return» одним batch, а observe=true "
-                       "вернёт, что изменилось в окне после последнего шага. ref из ax_tree внутри того же batch "
-                       "использовать нельзя (их ещё нет) — для этого ax_do по имени.",
+    "batch": (t_batch, "Several steps in ONE call (like Skydive: no model↔tool round trip per action). "
+                       "steps is a list of [{tool, args}] of any hand tools in order (ax_do, ax_act, click, type, key, scroll, "
+                       "drag, ax_tree, screenshot, wait…) plus {tool:\"pause\", args:{ms}}; stops at the first error (keep_going "
+                       "continues). Plan the chain ahead: \"ax_do field set → key Return\" in one batch, and observe=true "
+                       "returns what changed in the window after the last step. refs from an ax_tree inside the same batch "
+                       "cannot be used (they don't exist yet); use ax_do by name for that.",
               {"steps": {"type": "array", "items": {"type": "object", "properties": {
                   "tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}},
-               "speed": {"type": "string", "enum": list(SPEEDS), "description": "темп курсора на этот вызов"},
+               "speed": {"type": "string", "enum": list(SPEEDS), "description": "cursor speed for this call"},
                "keep_going": {"type": "boolean"}, **OBS}, ["steps"]),
-    "wait": (t_wait, "Ждать, пока в окне что-то произойдёт, и вернуть, ЧТО появилось — без снимков, по дереву доступности. "
-                     "until=reply (по умолчанию): дождаться изменения и затем тишины quiet секунд без признаков работы "
-                     "(кнопка Stop/Cancel, «Thinking…») — так ловится ответ модели/чата, новое сообщение, конец загрузки; "
-                     "change — первое изменение; text — появился элемент с query; gone — исчез элемент с query (спиннер, Stop). "
-                     "path — вместо окна ждать файл (создан/изменён и затих). Возвращает новые строки текста. "
-                     "Таймаут до 570 с; дольше — команда `hand-wait` через Monitor. Вызывать СРАЗУ после отправки сообщения.",
-             {"window": {"type": "string", "description": "часть класса или заголовка окна; пусто — окно в фокусе"},
+    "wait": (t_wait, "Wait until something happens in a window and return WHAT appeared, without screenshots, via the accessibility tree. "
+                     "until=reply (default): wait for a change, then for `quiet` seconds of silence with no sign of activity "
+                     "(a Stop/Cancel button, \"Thinking…\"); this catches a model/chat reply, a new message, the end of a load; "
+                     "change: the first change; text: an element with query appeared; gone: an element with query disappeared (spinner, Stop). "
+                     "path: wait for a file instead of a window (created/changed, then quiet). Returns the new lines of text. "
+                     "Timeout up to 570 s; for longer waits use the `hand-wait` command via Monitor. Call it RIGHT AFTER sending a message.",
+             {"window": {"type": "string", "description": "part of the window class or title; empty: the focused window"},
               "until": {"type": "string", "enum": ["reply", "change", "text", "gone"]},
-              "query": {"type": "string", "description": "для text/gone"},
-              "quiet": {"type": "number", "description": "секунд тишины для reply/path (по умолчанию 6)"},
-              "timeout": {"type": "number", "description": "секунд, по умолчанию 300, максимум 570"},
-              "path": {"type": "string", "description": "ждать файл вместо окна"}}, []),
+              "query": {"type": "string", "description": "for text/gone"},
+              "quiet": {"type": "number", "description": "seconds of silence for reply/path (default 6)"},
+              "timeout": {"type": "number", "description": "seconds, default 300, max 570"},
+              "path": {"type": "string", "description": "wait for a file instead of a window"}}, []),
 }
 
 
@@ -1115,15 +1118,15 @@ def main():
             continue
         method, id_ = req.get("method"), req.get("id")
         if id_ is None:
-            continue                   # уведомления (initialized, cancelled) — без ответа
+            continue                   # notifications (initialized, cancelled) get no reply
         if method == "initialize":
             set_client(req.get("params", {}).get("clientInfo"))
             reply(id_, {"protocolVersion": req.get("params", {}).get("protocolVersion", "2025-06-18"),
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "claude-hand", "title": "Claude Hand", "version": "1.1", "icons": SERVER_ICONS},
-                        "instructions": "Claude Hand — второй курсор на экране пользователя. Быстро, как Skydive: цепочку шагов — одним batch, а проверку результата — observe=true в том же вызове (вернёт, что изменилось в окне), без лишних ходов. Найти кнопку/поле — ax_tree С query (~50 токенов, точные координаты) + ax_act / send; "
-                                        "ax_tree без query — 10–13 тыс. знаков, дороже снимка; дерево есть у всех окон, включая Electron/Chromium (Claude, Antigravity, Zen). screenshot + click по пикселям — "
-                                        "только если нужен сам вид (картинка, цвет, раскладка) или дерево пустое. Ждать ответ/событие — wait, не снимки. Курсор и фокус пользователя не трогаются — он работает параллельно. Объяснить что-то на экране — mark (обвести рамкой/овалом/стрелкой с подписью поверх всего)."})
+                        "instructions": "Claude Hand is a second cursor on the user's screen. Be fast, like Skydive: run a chain of steps as one batch and verify the result with observe=true in the same call (it returns what changed in the window), with no extra turns. To find a button/field, use ax_tree WITH query (~50 tokens, exact coordinates) + ax_act / send; "
+                                        "ax_tree without query is 10–13k characters, more than a screenshot. Every window has a tree, including Electron/Chromium (Claude, Antigravity, Zen). Use screenshot + pixel click "
+                                        "only when you need the visual appearance (an image, colour, layout) or the tree is empty. To wait for a reply/event, use wait, not screenshots. The user's cursor and focus are untouched; they keep working in parallel. To explain something on screen, use mark (box/ellipse/arrow with a label drawn on top of everything)."})
         elif method == "ping":
             reply(id_, {})
         elif method == "tools/list":
@@ -1134,7 +1137,7 @@ def main():
             p = req.get("params", {})
             fn = TOOLS.get(p.get("name"), (None,))[0]
             if not fn:
-                reply(id_, error={"code": -32602, "message": f"нет инструмента {p.get('name')}"})
+                reply(id_, error={"code": -32602, "message": f"no tool {p.get('name')}"})
                 continue
             try:
                 CALL["t"] = time.time()
@@ -1144,9 +1147,9 @@ def main():
                     check_stop()
                 reply(id_, {"content": observed(fn, args) if args.get("observe") and name in ACTING else fn(args)})
             except Exception as e:
-                reply(id_, {"content": [{"type": "text", "text": f"Ошибка: {e}"}], "isError": True})
+                reply(id_, {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True})
         else:
-            reply(id_, error={"code": -32601, "message": f"неизвестный метод {method}"})
+            reply(id_, error={"code": -32601, "message": f"unknown method {method}"})
 
 
 if __name__ == "__main__":

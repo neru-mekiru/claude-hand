@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""reply-watch — ждать и прочитать ответ другого ассистента.
+"""reply-watch: wait for and read the reply of another assistant.
 
-  reply-watch claude NAME [--open] [--timeout S]   чат/проект Claude Desktop (имя в боковой панели)
-  reply-watch antigravity [CONV_ID] [--timeout S]  чат Antigravity (по умолчанию — последний изменённый)
-  reply-watch read claude [NAME] [--open] | read antigravity [CONV_ID]   прочитать последний ответ сразу
-  (--open у read: открыть чат NAME, если он не на экране)
+  reply-watch claude NAME [--open] [--timeout S]   Claude Desktop chat/project (its name in the sidebar)
+  reply-watch antigravity [CONV_ID] [--timeout S]  Antigravity chat (default: the most recently changed one)
+  reply-watch read claude [NAME] [--open] | read antigravity [CONV_ID]   read the last reply right away
+  (--open with read: open chat NAME if it is not on screen)
 
-Claude Desktop — через дерево доступности (без скриншотов):
-  * в боковой панели у чата появляется «Unread …» — ответ готов, пока чат не на экране;
-  * чат открыт (заголовок документа начинается с NAME) — готов, когда число «Claude responded»
-    выросло и кнопки «Stop» нет два опроса подряд.
-  --open: если ответ пришёл непрочитанным — открыть чат (действие приложения, без мыши) и прочитать.
-Antigravity — по базе ~/.gemini/antigravity/conversations/<id>.db: шаги перестали расти 45 с.
-Код выхода 0 — ответ есть (текст в stdout), 2 — таймаут.
+Claude Desktop, through the accessibility tree (no screenshots):
+  * the chat gets "Unread …" in the sidebar: the reply is ready while the chat is not on screen;
+  * the chat is open (document title starts with NAME): ready when the "Claude responded" count
+    has grown and there is no "Stop" button for two polls in a row.
+  --open: if the reply arrived unread, open the chat (an app action, no mouse) and read it.
+Antigravity: via the database ~/.gemini/antigravity/conversations/<id>.db: steps stopped growing for 45 s.
+Exit code 0: there is a reply (text on stdout); 2: timeout.
 """
 import glob, os, re, sqlite3, sys, time
 
@@ -59,7 +59,7 @@ def _state(name):
 
 
 def _last_reply(lines):
-    """Текст последнего ответа в основной панели (до панели Threads)."""
+    """Text of the last reply in the main pane (before the Threads pane)."""
     end = next((k for k, (r, s, _) in enumerate(lines) if s in ("Threads",)), len(lines))
     main = lines[:end]
     idx = [k for k, (r, s, _) in enumerate(main) if r.startswith("heading") and s.startswith("Claude responded")]
@@ -71,7 +71,7 @@ def _last_reply(lines):
             break
         if r in ("static", "paragraph", "list item", "heading", "table cell", "cell", "link"):
             if s.endswith("…") and r == "paragraph":
-                continue  # усечённый дубль; полный текст идёт static-строкой
+                continue  # truncated duplicate; the full text comes as a static line
             if s in seen or re.fullmatch(r"(\d+[mhs] ago|now|.*\d{4} at \d.*|Claude finished the response|⏎)", s):
                 continue
             seen.add(s)
@@ -105,9 +105,9 @@ def watch_claude(name, timeout, do_open):
             if do_open and _open(name, st):
                 time.sleep(2)
                 st = _state(name)
-                print(f"[{name}] ответ (открыл чат):\n" + _last_reply(st["lines"]))
+                print(f"[{name}] reply (opened the chat):\n" + _last_reply(st["lines"]))
             else:
-                print(f"[{name}] ответ готов, не прочитан (в боковой панели «Unread»)")
+                print(f"[{name}] reply ready, unread (\"Unread\" in the sidebar)")
             return 0
         if st["viewing"]:
             if base is None:
@@ -115,13 +115,13 @@ def watch_claude(name, timeout, do_open):
             if st["responded"] > base and not st["stop"] and not st["running"]:
                 quiet += 1
                 if quiet >= 2:
-                    print(f"[{name}] ответ:\n" + _last_reply(st["lines"]))
+                    print(f"[{name}] reply:\n" + _last_reply(st["lines"]))
                     return 0
             else:
                 quiet = 0
         else:
-            base = None  # ушли с чата — ждём метку Unread или возврат
-    print(f"[{name}] таймаут {timeout} с", file=sys.stderr)
+            base = None  # left the chat: wait for the Unread mark or for a return
+    print(f"[{name}] timeout {timeout} s", file=sys.stderr)
     return 2
 
 
@@ -149,14 +149,14 @@ def ag_last_reply(db):
     c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     rows = c.execute("select step_payload from steps order by rowid desc limit 6").fetchall()
     c.close()
-    # Итоговый ответ агента идёт строкой сразу после маркера agent_misalignment_response;
-    # следом отдельным полем — его рассуждения (их не берём).
+    # The agent's final answer is the string right after the agent_misalignment_response marker;
+    # its reasoning follows as a separate field (not used).
     for (p,) in rows:
         b = bytes(p) if isinstance(p, (bytes, bytearray, memoryview)) else str(p).encode()
         k = b.find(b"agent_misalignment_response\x18")
         if k < 0:
             continue
-        # protobuf: поле 1 (тег 0x0a) + varint-длина + строка ответа
+        # protobuf: field 1 (tag 0x0a) + varint length + reply string
         j = k + 28
         while j < min(len(b), k + 80):
             if b[j] == 0x0A:
@@ -201,9 +201,9 @@ def watch_ag(conv, timeout):
             stable += 1
         prev = cur
         if changed and stable >= 3:
-            print("[antigravity] ответ:\n" + ag_last_reply(db))
+            print("[antigravity] reply:\n" + ag_last_reply(db))
             return 0
-    print("[antigravity] таймаут", file=sys.stderr)
+    print("[antigravity] timeout", file=sys.stderr)
     return 2
 
 
