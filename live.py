@@ -13,7 +13,8 @@ import ax
 
 EV_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "claude-hand", "events.json")
 EMITTERS = ("gtk", "gail", "gecko", "qt")
-MAX_AGE = 120.0                  # дольше этого дерево из памяти не отдаётся, даже без событий
+MAX_AGE = 30.0                   # дольше этого дерево из памяти не отдаётся, даже без событий
+SILENT = 30.0                    # служба не видела НИ ОДНОГО события дольше — её подписка, вероятно, отвалилась
 _EV = {"mtime": None, "data": None}
 _ROOTS = {}                      # адрес окна -> (root, toolkit, заголовок)
 _WALKS = {}                      # (адрес, параметры) -> (время начала обхода, origin, результат)
@@ -37,6 +38,8 @@ def events():
             return None
     d = _EV["data"]
     if not d or time.time() - d.get("t", 0) > 5:      # служба не пишет пульс — ей не верим
+        return None
+    if time.time() - max(d.get("last", 0), d.get("start", 0)) > SILENT:   # пульс есть, а событий давно нет
         return None
     return d
 
