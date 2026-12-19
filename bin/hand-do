@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""hand-do — любой инструмент hand из командной строки, с видимым курсором агента (подпись Claude).
+  hand-do ax_do window=claude query="Project settings" [role=…] [action=click|set] [text=…] [nth=N]
+  hand-do click x=… y=…  (координаты — пиксели последнего снимка: сначала hand-do screenshot)
+  hand-do key combo=Escape  |  hand-do type text=…  |  hand-do ax_tree window=… query=…"""
+import os, sys, io, contextlib, json
+os.environ.setdefault("HAND_WHO", "claude-code")
+sys.path.insert(0, "/home/neru/Projects/akari/hand")
+with contextlib.redirect_stdout(io.StringIO()):
+    import mcp_hand as M
+if len(sys.argv) < 2 or sys.argv[1] not in M.TOOLS:
+    print(__doc__); print("инструменты:", ", ".join(M.TOOLS)); sys.exit(1)
+args = {}
+for kv in sys.argv[2:]:
+    k, _, v = kv.partition("=")
+    try:
+        args[k] = json.loads(v) if v[:1] in "0123456789-[{" or v in ("true", "false") else v
+    except ValueError:
+        args[k] = v
+try:
+    out = M.TOOLS[sys.argv[1]][0](args)
+    for x in out:
+        print(x.get("text") if x.get("type") == "text" else f"[{x.get('type')}]")
+except Exception as e:
+    print(f"ошибка: {e}"); sys.exit(1)

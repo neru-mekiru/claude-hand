@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""hand-wait — то же, что инструмент hand `wait`, без ограничения по времени (для Monitor).
+  hand-wait WINDOW [--until reply|change|text|gone] [--query Q] [--quiet S] [--timeout S]
+  hand-wait --path FILE [--quiet S] [--timeout S]
+Выход 0 — событие (текст в stdout), 2 — таймаут."""
+import sys, argparse
+sys.path.insert(0, "/home/neru/Projects/akari/hand")
+import io, contextlib
+p = argparse.ArgumentParser()
+p.add_argument("window", nargs="?")
+p.add_argument("--until", default="reply"); p.add_argument("--query"); p.add_argument("--path")
+p.add_argument("--quiet", type=float, default=6); p.add_argument("--timeout", type=float, default=3600)
+a = p.parse_args()
+with contextlib.redirect_stdout(io.StringIO()):
+    import ax, watch, mcp_hand as M
+if a.path:
+    ok, msg = watch.wait_path(a.path, quiet=a.quiet, timeout=a.timeout)
+else:
+    c0 = M._pick_client({"window": a.window}); addr = c0["address"]; ax.ensure_on()
+    ok, msg = watch.wait_window(lambda: M._client_by_addr(addr) or c0, M._origin, until=a.until, query=a.query,
+                                quiet=a.quiet, timeout=a.timeout, on_start=lambda c: M.ghost("read", rect=M._origin(c)))
+print(msg); sys.exit(0 if ok else 2)

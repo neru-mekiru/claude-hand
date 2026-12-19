@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""hand-send — то же, что инструмент hand `send`.
+  hand-send WINDOW TEXT|- [--field NAME] [--no-enter] [--keep] [--wait] [--quiet S] [--timeout S]
+TEXT «-» — читать из stdin (длинные сообщения, файлы: hand-send antigravity - < msg.txt).
+Выход 0 — отправлено (и ответ, если --wait), 1 — не отправлено, 2 — отправлено, но ответа не дождался."""
+import sys, argparse, io, contextlib, time
+sys.path.insert(0, "/home/neru/Projects/akari/hand")
+p = argparse.ArgumentParser()
+p.add_argument("window"); p.add_argument("text")
+p.add_argument("--field"); p.add_argument("--no-enter", action="store_true"); p.add_argument("--keep", action="store_true")
+p.add_argument("--wait", action="store_true"); p.add_argument("--quiet", type=float, default=6)
+p.add_argument("--timeout", type=float, default=3600)
+a = p.parse_args()
+text = sys.stdin.read() if a.text == "-" else a.text
+with contextlib.redirect_stdout(io.StringIO()):
+    import ax, send, watch, mcp_hand as M
+c = M._pick_client({"window": a.window}); ax.ensure_on()
+click, key, type_ = M._hand_fns(c)
+ok, msg = send.send(c, M._origin(c), text, click=click, key=key, type_=type_, query=a.field,
+                    clear=not a.keep, enter=not a.no_enter)
+print(("ok — " if ok else "НЕ ОТПРАВЛЕНО: ") + msg)
+if not ok:
+    sys.exit(1)
+if a.wait and not a.no_enter:
+    time.sleep(1.5)
+    addr = c["address"]
+    ok2, got = watch.wait_window(lambda: M._client_by_addr(addr) or c, M._origin, until="reply", quiet=a.quiet,
+                                 timeout=a.timeout, on_start=lambda cc: M.ghost("read", rect=M._origin(cc)))
+    print("--- ответ" + ("" if ok2 else " (не дождался)") + ":\n" + got)
+    sys.exit(0 if ok2 else 2)

@@ -1,0 +1,8 @@
+#!/bin/sh
+# claude-hand-stop — остановить всех агентов Claude Hand / for Android / for Zen (Super+Esc).
+# Текущие действия обрываются, новые 20 с отклоняются («пользователь нажал стоп»). `claude-hand-stop off` — снять.
+D="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/claude-hand"
+mkdir -p "$D"
+if [ "$1" = off ]; then rm -f "$D/stop"; notify-send -a "Claude Hand" -i media-playback-start "Claude Hand" "Агенты снова могут действовать"; exit 0; fi
+date +%s.%N > "$D/stop"
+notify-send -a "Claude Hand" -i media-playback-stop "Claude Hand: стоп" "Все агенты остановлены (20 с)"
