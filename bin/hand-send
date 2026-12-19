@@ -3,8 +3,8 @@
   hand-send WINDOW TEXT|- [--field NAME] [--no-enter] [--keep] [--wait] [--quiet S] [--timeout S]
 TEXT «-» — читать из stdin (длинные сообщения, файлы: hand-send antigravity - < msg.txt).
 Выход 0 — отправлено (и ответ, если --wait), 1 — не отправлено, 2 — отправлено, но ответа не дождался."""
-import sys, argparse, io, contextlib, time
-sys.path.insert(0, "/home/neru/Projects/akari/hand")
+import os, sys, argparse, io, contextlib, time
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 p = argparse.ArgumentParser()
 p.add_argument("window"); p.add_argument("text")
 p.add_argument("--field"); p.add_argument("--no-enter", action="store_true"); p.add_argument("--keep", action="store_true")

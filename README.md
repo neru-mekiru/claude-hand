@@ -1,5 +1,7 @@
 # Claude Hand
 
+> Неофициальный личный проект. С Anthropic не связан и ими не поддерживается; «Claude» и логотип Claude — товарные знаки Anthropic. Unofficial personal project, not affiliated with or endorsed by Anthropic.
+
 Второй курсор Claude на экране пользователя (Hyprland): клики, ввод, прокрутка и дерево доступности окон, а курсор и
 фокус пользователя не трогаются. MCP-сервер `claude-hand` (бывш. `hand`), часть Akari: живёт в `~/Projects/akari/hand`
 и берёт загрузку плагина из `../core/akari/hands.py`.

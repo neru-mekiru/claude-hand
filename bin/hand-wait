@@ -3,8 +3,8 @@
   hand-wait WINDOW [--until reply|change|text|gone] [--query Q] [--quiet S] [--timeout S]
   hand-wait --path FILE [--quiet S] [--timeout S]
 Выход 0 — событие (текст в stdout), 2 — таймаут."""
-import sys, argparse
-sys.path.insert(0, "/home/neru/Projects/akari/hand")
+import os, sys, argparse
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 import io, contextlib
 p = argparse.ArgumentParser()
 p.add_argument("window", nargs="?")
